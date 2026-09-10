@@ -1,0 +1,16 @@
+:root {
+	--color-navy: #101a24;
+	--color-navy-light: #1a2a37;
+	--color-cream: #f3f0e8;
+	--color-cream-border: #d8d3c7;
+	--color-amber: #e7a83e;
+	--color-amber-dark: #c98a22;
+	--color-slate: #c8d0d3;
+	--color-slate-muted: #68747a;
+	--font-body: var(--font-geist-sans);
+	--font-display: var(--font-geist-mono);
+}
+
+.font-display {
+	font-family: var(--font-display), monospace;
+}
