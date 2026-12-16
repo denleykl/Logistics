@@ -1,0 +1,204 @@
+// Dry-lease platform schema. All money is whole Kenyan Shillings (Int).
+
+generator client {
+  provider   = "prisma-client-js"
+  // Uses the pure-JS query compiler with the `pg` driver (see src/lib/prisma.ts).
+  // No prepared statements are held open, so it works behind Supabase's PgBouncer.
+  engineType = "client"
+}
+
+datasource db {
+  provider  = "postgresql"
+  // App traffic: Supabase transaction pooler, port 6543.
+  url       = env("DATABASE_URL")
+  // Migrations only: Supabase session pooler, port 5432.
+  directUrl = env("DIRECT_URL")
+}
+
+enum BookingStatus {
+  PENDING_REVIEW
+  QUOTED
+  APPROVED
+  PAID
+  ACTIVE
+  OVERDUE
+  COMPLETED
+  REJECTED
+  CANCELLED
+}
+
+enum FleetCategory {
+  LIGHT_COMMERCIAL
+  MEDIUM_CARGO
+  HEAVY_HAULAGE
+  EARTHMOVING
+  HEAVY_EXCAVATION
+}
+
+enum MeterUnit {
+  HOURS
+  KM
+}
+
+enum StaffRole {
+  ADMIN
+  OPERATIONS
+  FINANCE
+}
+
+enum PaymentMethod {
+  MPESA_PAYBILL
+  BANK_EFT_RTGS
+  /// Historic rows only (cheque / manual). Not accepted by the API.
+  OTHER
+}
+
+model FleetItem {
+  id                       String        @id @default(cuid())
+  name                     String
+  category                 FleetCategory
+  registrationOrAssetCode  String        @unique
+  /// Flat label -> value map, e.g. { "Year": "2021", "Operating weight": "8,070 kg" }.
+  /// JSON rather than JSONB, because JSONB would shuffle the order clients see.
+  specs                    Json          @default("{}") @db.Json
+  monthlyRateKes           Int
+  estimatedMobilizationKes Int           @default(0)
+  meterUnit                MeterUnit     @default(HOURS)
+  currentMeterReading      Float?
+
+  /// Blacklisted / in maintenance: hidden from the public catalog and cannot be approved.
+  isBlacklisted   Boolean   @default(false)
+  blacklistReason String?
+  blacklistedAt   DateTime?
+
+  inspectionExpiry DateTime? // NTSA inspection sticker
+  insuranceExpiry  DateTime?
+  imageUrl         String?
+
+  bookings  Booking[]
+  auditLogs AuditLog[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([isBlacklisted, category])
+}
+
+// A unit is "leased" when it has a booking in APPROVED, PAID, ACTIVE or OVERDUE.
+// That is enforced twice: by a row lock in src/lib/booking-state-machine.ts, and by the
+// partial unique index "Booking_one_lock_per_fleet_item" created in the migration
+// (Prisma's schema language cannot express partial indexes).
+model Booking {
+  id            String        @id @default(cuid())
+  referenceCode String        @unique // LGS-2026-0418
+  status        BookingStatus @default(PENDING_REVIEW)
+
+  fleetItemId String
+  fleetItem   FleetItem @relation(fields: [fleetItemId], references: [id], onDelete: Restrict)
+
+  clientName   String
+  companyName  String
+  kraPin       String? // required by the API; null only on rows migrated from the old schema
+  clientEmail  String
+  clientPhone  String? // E.164; required by the API; null only on migrated rows
+  siteLocation String
+
+  durationMonths Int
+  startDate      DateTime? // target start date requested by the client
+  endDate        DateTime? // set at activation
+
+  monthlyRateSnapshot Int
+  mobilizationFee     Int?
+  vatAmount           Int? // null = VAT not applied
+  totalQuoteAmount    Int?
+
+  /// Receipt code that completed the upfront payment. Every receipt is in Payment.
+  paymentReference String?   @unique
+  /// Running total of verified payments.
+  amountPaid       Int?
+  paidAt           DateTime?
+
+  termsAccepted   Boolean   @default(false)
+  termsAcceptedAt DateTime?
+  termsVersion    String?
+
+  startMeterReading Float?
+  endMeterReading   Float?
+  handoverNotes     String?
+  staffNotes        String?
+  closureReason     String? // shown to the client on REJECTED / CANCELLED
+
+  quotedAt      DateTime?
+  approvedAt    DateTime?
+  holdExpiresAt DateTime?
+  activatedAt   DateTime?
+  completedAt   DateTime?
+
+  expiryReminderSentAt DateTime?
+  overdueAlertSentAt   DateTime?
+
+  payments  Payment[]
+  auditLogs AuditLog[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status, createdAt])
+  @@index([status, endDate])
+  @@index([fleetItemId, status])
+}
+
+/// One row per receipt. Separate from Booking because leases are paid monthly, and
+/// because a large upfront amount can arrive as several M-Pesa transactions.
+model Payment {
+  id             String        @id @default(cuid())
+  bookingId      String
+  booking        Booking       @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  method         PaymentMethod
+  /// Stored uppercase with spaces removed, so one receipt can never be used twice.
+  mpesaOrBankRef String        @unique
+  amountKes      Int
+  verifiedById   String?
+  verifiedBy     StaffUser?    @relation(fields: [verifiedById], references: [id], onDelete: SetNull)
+  createdAt      DateTime      @default(now())
+
+  @@index([bookingId, createdAt])
+}
+
+model StaffUser {
+  id           String     @id @default(cuid())
+  email        String     @unique // stored lowercase
+  passwordHash String
+  name         String
+  role         StaffRole  @default(OPERATIONS)
+  isActive     Boolean    @default(true)
+  payments     Payment[]
+  auditLogs    AuditLog[]
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @default(now()) @updatedAt
+}
+
+/// Append-only. A database trigger (see migration) rejects changes to logged facts.
+model AuditLog {
+  id             String         @id @default(cuid())
+  bookingId      String?
+  booking        Booking?       @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+  fleetItemId    String?
+  fleetItem      FleetItem?     @relation(fields: [fleetItemId], references: [id], onDelete: SetNull)
+  staffUserId    String?
+  staffUser      StaffUser?     @relation(fields: [staffUserId], references: [id], onDelete: SetNull)
+  action         String
+  previousStatus BookingStatus?
+  newStatus      BookingStatus?
+  metadata       Json?
+  createdAt      DateTime       @default(now())
+
+  @@index([bookingId, createdAt])
+  @@index([fleetItemId, createdAt])
+}
+
+/// Last number issued per year for LGS-YYYY-NNNN reference codes.
+model ReferenceCounter {
+  year      Int @id
+  lastValue Int
+}

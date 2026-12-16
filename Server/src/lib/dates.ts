@@ -1,0 +1,32 @@
+/** Kenya is UTC+3 all year, so calendar arithmetic is done on a fixed offset. */
+const OFFSET_MS = 3 * 60 * 60 * 1000
+export const DAY_MS = 24 * 60 * 60 * 1000
+
+export const nairobiYear = (date = new Date()) => new Date(date.getTime() + OFFSET_MS).getUTCFullYear()
+
+/** "2026-12-16" in Nairobi. */
+export const nairobiDay = (date = new Date()) => new Date(date.getTime() + OFFSET_MS).toISOString().slice(0, 10)
+
+/** Midnight in Nairobi at the start of a YYYY-MM-DD day, or null if it is not a real date. */
+export function parseNairobiDay(value: string): Date | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null
+  const date = new Date(`${value}T00:00:00+03:00`)
+  return Number.isNaN(date.getTime()) || nairobiDay(date) !== value ? null : date
+}
+
+/** Adds calendar months in Nairobi time. 31 January + 1 month is 28 (or 29) February. */
+export function addMonths(from: Date, months: number): Date {
+  const local = new Date(from.getTime() + OFFSET_MS)
+  const day = local.getUTCDate()
+  local.setUTCDate(1)
+  local.setUTCMonth(local.getUTCMonth() + months)
+  const lastDay = new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth() + 1, 0)).getUTCDate()
+  local.setUTCDate(Math.min(day, lastDay))
+  return new Date(local.getTime() - OFFSET_MS)
+}
+
+export const formatDate = (date: Date) =>
+  date.toLocaleDateString('en-GB', { timeZone: 'Africa/Nairobi', day: 'numeric', month: 'long', year: 'numeric' })
+
+export const formatDateTime = (date: Date) =>
+  `${formatDate(date)}, ${date.toLocaleTimeString('en-GB', { timeZone: 'Africa/Nairobi', hour: '2-digit', minute: '2-digit' })} EAT`

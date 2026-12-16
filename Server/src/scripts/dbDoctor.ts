@@ -1,0 +1,122 @@
+import 'dotenv/config'
+import { readdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { Client } from 'pg'
+import { poolConfig } from '../lib/prisma-config'
+
+/**
+ * npm run db:doctor
+ *
+ * Read-only. Looks at what is really in the database, compares it with the migration history, and
+ * prints the exact commands that bring the two back in line.
+ */
+const MIGRATIONS = readdirSync(join(__dirname, '../../prisma/migrations')).filter((name) => /^\d{14}_/.test(name)).sort()
+const [INIT, LEASING, DRY_LEASE] = MIGRATIONS
+
+/** Columns that exist only after each migration. */
+const FINGERPRINTS: [migration: string, columns: string[]][] = [
+  [DRY_LEASE, ['FleetItem.registrationOrAssetCode', 'Booking.fleetItemId', 'Booking.termsVersion', 'Payment.mpesaOrBankRef', 'AuditLog.action', 'StaffUser.isActive', 'ReferenceCounter.lastValue']],
+  [LEASING, ['Booking.referenceCode', 'Booking.leaseMonths', 'Booking.heldFromStatus', 'Vehicle.monthlyRate', 'Vehicle.category', 'Driver.status', 'PaymentTransaction.transactionCode', 'ActivityLog.action', 'NotificationLog.event', 'BookingStatusHistory.from']],
+  [INIT, ['Booking.customerName', 'Vehicle.plate', 'Driver.name', 'StaffUser.passwordHash']],
+]
+
+const heading = (text: string) => console.log(`\n${text}`)
+const step = (text: string) => console.log(`    ${text}`)
+const deploy = () => {
+  step('npm run db:migrate')
+  step('npm run db:seed')
+}
+
+function checkUrls(): string | null {
+  const { DATABASE_URL: app, DIRECT_URL: direct } = process.env
+  for (const [name, value] of [['DATABASE_URL', app], ['DIRECT_URL', direct]] as const) {
+    if (!value || !URL.canParse(value)) {
+      heading(`${name} is missing or is not a valid URL. Special characters in the password must be percent-encoded.`)
+      return null
+    }
+  }
+  const [a, d] = [new URL(app!), new URL(direct!)]
+  console.log(`DATABASE_URL  ${a.hostname}:${a.port || 5432}\nDIRECT_URL    ${d.hostname}:${d.port || 5432}`)
+  if (d.port === '6543') {
+    heading('DIRECT_URL points at port 6543, the transaction pooler. Migrations hang or fail there. Use the same address with port 5432.')
+    return null
+  }
+  return direct!
+}
+
+async function main() {
+  const url = checkUrls()
+  if (!url) return
+
+  const db = new Client(poolConfig(url, process.env.DATABASE_CA_CERT))
+  await db.connect()
+  try {
+    const columns = new Set(
+      (await db.query<{ c: string }>(`select table_name || '.' || column_name as c from information_schema.columns where table_schema = 'public'`)).rows.map((r) => r.c),
+    )
+    const hasHistory = columns.has('_prisma_migrations.migration_name')
+    const history = hasHistory
+      ? (await db.query<{ migration_name: string; done: boolean }>(`select migration_name, finished_at is not null as done from _prisma_migrations where rolled_back_at is null`)).rows
+      : []
+    const recorded = new Set(history.filter((r) => r.done).map((r) => r.migration_name))
+    const failed = history.filter((r) => !r.done && !recorded.has(r.migration_name)).map((r) => r.migration_name)
+
+    // What the tables themselves say, newest first.
+    const actual = FINGERPRINTS.find(([, wanted]) => wanted.every((c) => columns.has(c)))?.[0] ?? null
+    const reached = actual ? MIGRATIONS.slice(0, MIGRATIONS.indexOf(actual) + 1) : []
+    // A newer migration whose columns are only partly there means something interrupted or bypassed it.
+    const newer = FINGERPRINTS.slice(0, actual ? FINGERPRINTS.findIndex(([m]) => m === actual) : undefined)
+    const partial = newer.find(([, wanted]) => wanted.some((c) => columns.has(c)))
+
+    heading(`Tables match:    ${actual ?? 'none of the migrations'}`)
+    console.log(`History records: ${recorded.size ? [...recorded].sort().join(', ') : 'nothing'}`)
+
+    if (partial) {
+      heading(`Some, but not all, of ${partial[0]} is present. These are missing:`)
+      for (const c of partial[1].filter((c) => !columns.has(c))) step(c)
+      heading('This database was changed by hand or by an interrupted `db push`, so no command is safe to suggest blindly.')
+      console.log('If the data is disposable, rebuild it (this DELETES EVERYTHING in the public schema):')
+      step('npx prisma migrate reset')
+      console.log('Otherwise back it up, add the missing columns listed above, and run this again.')
+      return
+    }
+
+    const fixes: string[] = failed.map((m) => `npx prisma migrate resolve --rolled-back ${m}`)
+    const unrecorded = reached.filter((m) => !recorded.has(m))
+    const phantom = [...recorded].filter((m) => MIGRATIONS.includes(m) && !reached.includes(m))
+
+    if (phantom.length) {
+      heading('The history says these were applied, but their tables and columns are not there:')
+      phantom.forEach(step)
+      console.log('Remove the false records in the Supabase SQL editor, then continue below:')
+      step(`DELETE FROM "_prisma_migrations" WHERE migration_name IN (${phantom.map((m) => `'${m}'`).join(', ')});`)
+    }
+    if (unrecorded.length) fixes.push(...unrecorded.map((m) => `npx prisma migrate resolve --applied ${m}`))
+
+    if (reached.length === MIGRATIONS.length && !fixes.length) {
+      const { rowCount } = await db.query(`select 1 from pg_indexes where schemaname = 'public' and indexname = 'Booking_one_lock_per_fleet_item'`)
+      if (!rowCount) {
+        heading('The double-booking index is missing (it is not created by `db push`). Run section 4 of the last migration.sql in the SQL editor.')
+        return
+      }
+      const staff = await db.query<{ n: number }>('select count(*)::int as n from "StaffUser" where "isActive"')
+      heading(staff.rows[0].n ? 'Everything is up to date. Nothing to do.' : 'The schema is up to date, but there are no staff accounts. Run:')
+      if (!staff.rows[0].n) step('npm run db:seed')
+      return
+    }
+    heading('Run these in order:')
+    fixes.forEach(step)
+    if (reached.length < MIGRATIONS.length) deploy()
+    else step('npm run db:doctor')
+    return
+  } finally {
+    await db.end()
+  }
+}
+
+main()
+  .then(() => console.log(''))
+  .catch((error: Error & { code?: string }) => {
+    console.error(`\nCould not connect: ${error.message || error.code}\nCheck the host, password and that the Supabase project is not paused.\n`)
+    process.exitCode = 1
+  })

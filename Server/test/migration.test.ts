@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict'
+import { before, test } from 'node:test'
+import { migrate, query, resetDatabase } from './harness'
+
+/** Upgrades a database that has lived through both the freight and the wet-lease eras. */
+before(async () => {
+  await resetDatabase()
+  await migrate(0, 1)
+  await query(`
+    INSERT INTO "Driver" (id, name, phone) VALUES ('d1', 'Otieno', '+254700000001');
+    INSERT INTO "Vehicle" (id, plate, type, status, "driverId") VALUES ('v1', 'KDA 001A', 'Box truck', 'ON_JOB', 'd1'), ('v2', 'KDA 002A', 'Van', 'AVAILABLE', NULL);
+    INSERT INTO "Booking" (id, "customerName", "customerEmail", message, status, "vehicleId", "driverId", "updatedAt") VALUES
+      ('f1', 'Old', 'o@x.co', 'pallets', 'IN_TRANSIT', 'v1', 'd1', now()), ('f2', 'Old', 'o@x.co', 'x', 'NEW', NULL, NULL, now()), ('f3', 'Old', 'o@x.co', 'x', 'INVOICED', 'v2', NULL, now());
+    INSERT INTO "StaffUser" (id, name, email, "passwordHash", role) VALUES ('s1', 'Den', 'Denleykl@test.com', 'hash', 'admin'), ('s2', 'Dis', 'd@test.com', 'hash', 'dispatcher');`)
+  await migrate(1, 2)
+  await query(`
+    INSERT INTO "Vehicle" (id, plate, type, status, category, "monthlyRate", "capacitySpecs") VALUES
+      ('v3', 'KHMA 1A', 'JCB 3CX', 'BOOKED', 'HEAVY_MACHINERY', 720000, '1 m3'), ('v4', 'KDB 4B', 'Hilux', 'AVAILABLE', 'PICKUP', 200000, NULL), ('v5', 'KDB 5B', 'Tipper', 'MAINTENANCE', 'TRUCK', 600000, NULL);
+    INSERT INTO "Booking" (id, "referenceCode", "customerName", "customerEmail", "companyName", message, "workDescription", status, "heldFromStatus", "vehicleId", destination, "leaseMonths", "baseMonthlyRate", "finalMonthlyRate", "mobilizationFee", "finalQuotedAmount", "endDate", "createdAt", "updatedAt") VALUES
+      ('q1', 'QTE-1', 'K', 'k@x.co', 'K Ltd', 'w', 'dig', 'ACTIVE', NULL, 'v3', 'Ruiru', 3, 720000, 720000, 40000, 2200000, now() + interval '80 day', now(), now()),
+      ('q2', 'QTE-2', 'L', 'l@x.co', 'L Ltd', 'w', 'dig', 'ON_HOLD', 'APPROVED', 'v4', NULL, 1, 200000, NULL, 0, 200000, NULL, now() - interval '1 day', now()),
+      ('q3', 'QTE-3', 'M', 'm@x.co', 'M Ltd', 'w', 'dig', 'APPROVED', NULL, 'v4', 'Thika', 1, 200000, 200000, 0, 200000, NULL, now(), now());
+    INSERT INTO "PaymentTransaction" (id, "bookingId", provider, "transactionCode", amount) VALUES ('p1', 'q1', 'MPESA', 'sgh8k92lmn', 760000);
+    INSERT INTO "ActivityLog" (id, "bookingId", "staffUserId", action) VALUES ('a1', 'q1', 's1', 'QUOTE_SENT');`)
+  await migrate(2)
+})
+
+test('lease bookings, payments and history move across', async () => {
+  const bookings = await query<{ referenceCode: string; status: string; siteLocation: string; amountPaid: number; paymentReference: string }>('SELECT * FROM "Booking" ORDER BY "referenceCode"')
+  assert.deepEqual(bookings.map((b) => [b.referenceCode, b.status]), [['QTE-1', 'ACTIVE'], ['QTE-2', 'APPROVED'], ['QTE-3', 'CANCELLED']])
+  assert.equal(bookings[0].siteLocation, 'Ruiru')
+  assert.equal(bookings[0].amountPaid, 760_000)
+  assert.equal(bookings[0].paymentReference, 'SGH8K92LMN')
+  assert.equal((await query('SELECT 1 FROM "AuditLog" WHERE id = \'a1\' AND "staffUserId" = \'s1\'')).length, 1)
+})
+
+test('unpriced and out-of-service vehicles stay hidden until reviewed', async () => {
+  const items = await query<{ name: string }>('SELECT name FROM "FleetItem" WHERE NOT "isBlacklisted" ORDER BY name')
+  assert.deepEqual(items.map((i) => i.name), ['Hilux', 'JCB 3CX'])
+})
+
+test('staff keep their logins, with lowercase emails and mapped roles', async () => {
+  assert.deepEqual(await query('SELECT email, role FROM "StaffUser" ORDER BY email'), [{ email: 'd@test.com', role: 'OPERATIONS' }, { email: 'denleykl@test.com', role: 'ADMIN' }])
+})
+
+test('nothing is lost: every old row is still in legacy_freight', async () => {
+  const [row] = await query('SELECT (SELECT count(*)::int FROM legacy_freight."Booking") b, (SELECT count(*)::int FROM legacy_freight."Vehicle") v, (SELECT count(*)::int FROM legacy_freight."Driver") d')
+  assert.deepEqual(row, { b: 6, v: 5, d: 1 })
+})
+
+test('every table is closed to the Supabase REST API', async () => {
+  const open = await query(`SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND NOT relrowsecurity`)
+  assert.deepEqual(open, [])
+})
+
+test('a new database gets no legacy schema', async () => {
+  await resetDatabase()
+  await migrate()
+  assert.deepEqual(await query(`SELECT nspname FROM pg_namespace WHERE nspname = 'legacy_freight'`), [])
+})

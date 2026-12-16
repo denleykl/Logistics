@@ -1,0 +1,125 @@
+import { z } from 'zod'
+import { addMonths, nairobiDay, parseNairobiDay } from './dates'
+import { normalizeKenyanPhone } from './phone'
+
+const text = (label: string, max: number, min = 2) =>
+  z.string({ error: `${label} is required.` }).trim().min(min, `${label} is required.`).max(max, `${label} is too long (${max} characters at most).`)
+const optionalText = (max: number) => z.string().trim().max(max, `Keep this under ${max} characters.`).optional().transform((v) => v || undefined)
+const MAX_KES = 100_000_000
+const kes = (label: string, min = 0) =>
+  z.number({ error: `${label} must be a number.` }).int(`${label} must be a whole number of shillings.`).min(min, `${label} must be at least KES ${min.toLocaleString('en-KE')}.`).max(MAX_KES, `${label} is too large.`)
+const meterReading = z.number({ error: 'Enter the meter reading.' }).min(0, 'The meter reading cannot be negative.').max(10_000_000, 'That meter reading is too large.')
+const reason = (label: string) => text(label, 500, 3)
+
+/** P for companies, A for individuals, then 9 digits and a check letter. */
+export const KRA_PIN = /^[AP]\d{9}[A-Z]$/
+
+export const quoteRequestSchema = z.object({
+  fleetItemId: z.string({ error: 'Choose a machine.' }).min(1, 'Choose a machine.').max(60),
+  clientName: text('Full name', 120),
+  companyName: text('Company name', 160),
+  kraPin: z.string({ error: 'KRA PIN is required.' }).transform((v) => v.replace(/\s/g, '').toUpperCase()).refine((v) => KRA_PIN.test(v), 'Enter a valid KRA PIN, like P051234567X.'),
+  clientEmail: z.string({ error: 'Email is required.' }).trim().toLowerCase().pipe(z.email('Enter a valid email address.').max(200)),
+  clientPhone: z.string({ error: 'Phone number is required.' }).transform((value, ctx) => {
+    const phone = normalizeKenyanPhone(value)
+    if (phone) return phone
+    ctx.addIssue({ code: 'custom', message: 'Enter a Kenyan mobile number, like 0712 345 678.' })
+    return z.NEVER
+  }),
+  siteLocation: text('Delivery site', 200, 3),
+  durationMonths: z.number({ error: 'Choose a lease duration.' }).int('Use whole months.').min(1, 'The minimum lease is 1 month.').max(36, 'For leases over 36 months, please contact us.'),
+  startDate: z.string({ error: 'Choose a start date.' }).transform((value, ctx) => {
+    const date = parseNairobiDay(value)
+    const today = parseNairobiDay(nairobiDay())!
+    if (!date) ctx.addIssue({ code: 'custom', message: 'Choose a start date.' })
+    else if (date < today) ctx.addIssue({ code: 'custom', message: 'The start date cannot be in the past.' })
+    else if (date > addMonths(today, 12)) ctx.addIssue({ code: 'custom', message: 'Choose a start date within the next 12 months.' })
+    else return date
+    return z.NEVER
+  }),
+  termsAccepted: z.literal(true, { error: 'You must accept the Dry-Lease Terms & Conditions.' }),
+  termsVersion: z.string({ error: 'Terms version is missing. Reload the page.' }).max(40),
+})
+
+export const loginSchema = z.object({
+  email: z.string({ error: 'Enter your email.' }).trim().toLowerCase().min(1, 'Enter your email.').max(200),
+  password: z.string({ error: 'Enter your password.' }).min(1, 'Enter your password.').max(200),
+})
+
+export const sendQuoteSchema = z.object({
+  mobilizationFee: kes('Mobilization fee'),
+  applyVat: z.boolean().default(false),
+  monthlyRate: kes('Monthly rate', 1).optional(),
+  staffNotes: optionalText(2000),
+})
+
+const cleanReference = (v: string) => v.replace(/\s/g, '').toUpperCase()
+export const paymentSchema = z
+  .object({
+    method: z.enum(['MPESA_PAYBILL', 'BANK_EFT_RTGS'], { error: 'Choose M-Pesa or bank transfer.' }),
+    reference: z.string({ error: 'Enter the receipt code.' }).transform(cleanReference),
+    amountKes: kes('Amount', 1),
+  })
+  .superRefine((value, ctx) => {
+    const valid = value.method === 'MPESA_PAYBILL' ? /^[A-Z0-9]{10}$/ : /^[A-Z0-9/-]{5,40}$/
+    if (valid.test(value.reference)) return
+    ctx.addIssue({
+      code: 'custom',
+      path: ['reference'],
+      message: value.method === 'MPESA_PAYBILL' ? 'M-Pesa receipt codes have 10 letters and numbers, like SGH8K92LMN.' : 'Enter the bank reference as it appears on the statement.',
+    })
+  })
+
+export const activateSchema = z.object({
+  startMeterReading: meterReading,
+  fuelLevel: z.enum(['Empty', '1/4', '1/2', '3/4', 'Full'], { error: 'Choose the fuel level.' }),
+  conditionNotes: optionalText(2000),
+  checklistSigned: z.literal(true, { error: 'Confirm that the client signed the handover checklist.' }),
+})
+
+export const completeSchema = z
+  .object({
+    endMeterReading: meterReading,
+    returnNotes: optionalText(2000),
+    condition: z.enum(['READY', 'MAINTENANCE'], { error: 'Choose the condition of the unit.' }),
+    blacklistReason: optionalText(500),
+  })
+  .refine((v) => v.condition === 'READY' || v.blacklistReason, { path: ['blacklistReason'], message: 'Say what needs repair or inspection.' })
+
+export const closeSchema = z.object({ reason: reason('A reason') })
+export const notesSchema = z.object({ staffNotes: z.string().trim().max(4000) })
+export const blacklistSchema = z.object({ reason: reason('A reason') })
+
+const optionalDay = z
+  .union([z.literal(''), z.null(), z.string()])
+  .optional()
+  .transform((value, ctx) => {
+    if (value === undefined) return undefined
+    if (!value) return null
+    const date = parseNairobiDay(value)
+    if (date) return date
+    ctx.addIssue({ code: 'custom', message: 'Enter a valid date.' })
+    return z.NEVER
+  })
+
+const fleetFields = {
+  name: text('Name', 120),
+  category: z.enum(['LIGHT_COMMERCIAL', 'MEDIUM_CARGO', 'HEAVY_HAULAGE', 'EARTHMOVING', 'HEAVY_EXCAVATION'], { error: 'Choose a category.' }),
+  registrationOrAssetCode: text('Registration or asset code', 20).transform((v) => v.toUpperCase().replace(/\s+/g, ' ')),
+  specs: z.record(z.string().trim().min(1).max(40), z.string().trim().min(1).max(80)).refine((v) => Object.keys(v).length <= 10, 'Use 10 specs at most.'),
+  monthlyRateKes: kes('Monthly rate', 1),
+  estimatedMobilizationKes: kes('Estimated mobilization'),
+  meterUnit: z.enum(['HOURS', 'KM'], { error: 'Choose hours or km.' }),
+  currentMeterReading: meterReading.nullable().optional(),
+  inspectionExpiry: optionalDay,
+  insuranceExpiry: optionalDay,
+  imageUrl: z.union([z.literal('').transform(() => null), z.null(), z.url({ protocol: /^https$/, error: 'Use a full https:// image address.' }).max(500)]).optional(),
+}
+export const createFleetSchema = z.object({ ...fleetFields, specs: fleetFields.specs.default({}), estimatedMobilizationKes: fleetFields.estimatedMobilizationKes.default(0) })
+export const updateFleetSchema = z.object(fleetFields).partial().refine((v) => Object.keys(v).length > 0, 'Nothing to update.')
+
+export const listBookingsSchema = z.object({
+  status: z.enum(['PENDING_REVIEW', 'QUOTED', 'APPROVED', 'PAID', 'ACTIVE', 'OVERDUE', 'COMPLETED', 'REJECTED', 'CANCELLED']).optional(),
+  q: z.string().trim().max(100).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+})
