@@ -1,0 +1,202 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum BookingStatus {
+  PENDING_REVIEW
+  QUOTED
+  APPROVED
+  PAID
+  ACTIVE
+  COMPLETED
+  REJECTED
+  CANCELLED
+  ON_HOLD
+}
+
+enum VehicleStatus {
+  AVAILABLE
+  BOOKED
+  MAINTENANCE
+  INACTIVE
+}
+
+enum VehicleCategory {
+  TRUCK
+  HEAVY_MACHINERY
+  PICKUP
+  TRAILER
+}
+
+enum DriverStatus {
+  AVAILABLE
+  ON_DUTY
+  OFF_DUTY
+}
+
+enum PaymentStatus {
+  UNPAID
+  PARTIAL
+  PAID
+  OVERDUE
+}
+
+enum PaymentProvider {
+  MPESA
+  BANK_TRANSFER
+  CHEQUE
+  MANUAL
+}
+
+enum NotificationStatus {
+  SENT
+  FAILED
+}
+
+model Booking {
+  id            String        @id @default(cuid())
+  referenceCode String        @unique
+  customerName  String
+  customerEmail String
+  customerPhone String?
+  company       String?
+  companyName   String
+  kraPin        String?
+  cargoType     String?
+  origin        String?
+  destination   String?
+  message       String
+  workDescription String
+  status          BookingStatus @default(PENDING_REVIEW)
+
+  leaseMonths       Int           @default(1)
+  baseMonthlyRate   Decimal       @default(0) @db.Decimal(12, 2)
+  finalMonthlyRate  Decimal?      @db.Decimal(12, 2)
+  mobilizationFee   Decimal       @default(0) @db.Decimal(12, 2)
+  finalQuotedAmount Decimal?      @db.Decimal(12, 2)
+  isWetLease        Boolean       @default(true)
+  paymentStatus     PaymentStatus @default(UNPAID)
+  expectedStartDate DateTime?
+  startDate         DateTime?
+  endDate           DateTime?
+  heldFromStatus    BookingStatus?
+
+  driverId  String?
+  driver    Driver?  @relation(fields: [driverId], references: [id])
+  vehicleId String?
+  vehicle   Vehicle? @relation(fields: [vehicleId], references: [id])
+
+  payments       PaymentTransaction[]
+  activityLogs   ActivityLog[]
+  notifications  NotificationLog[]
+  statusHistory  BookingStatusHistory[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status, createdAt])
+}
+
+model Driver {
+  id            String    @id @default(cuid())
+  name          String
+  phone         String
+  licenseClass  String?
+  licenseExpiry DateTime?
+  medicalExpiry DateTime?
+  status        DriverStatus @default(AVAILABLE)
+  bookings      Booking[]
+  vehicle       Vehicle?
+  createdAt     DateTime  @default(now())
+}
+
+model Vehicle {
+  id          String        @id @default(cuid())
+  plate       String        @unique
+  type        String
+  status      VehicleStatus @default(AVAILABLE)
+  category    VehicleCategory @default(TRUCK)
+  monthlyRate Decimal       @default(0) @db.Decimal(12, 2)
+  capacitySpecs String?
+  requiredLicenseClass String?
+  lastService DateTime?
+  nextService DateTime?
+
+  // Kenya compliance: NTSA inspection sticker and insurance cover
+  inspectionExpiry DateTime?
+  insuranceExpiry  DateTime?
+
+  driverId String?  @unique
+  driver   Driver?  @relation(fields: [driverId], references: [id])
+  bookings Booking[]
+
+  createdAt DateTime @default(now())
+
+  @@index([status, monthlyRate])
+}
+
+model StaffUser {
+  id           String   @id @default(cuid())
+  name         String
+  email        String   @unique
+  passwordHash String
+  role         String   @default("dispatcher")
+  createdAt    DateTime @default(now())
+  activityLogs ActivityLog[]
+}
+
+model PaymentTransaction {
+  id              String         @id @default(cuid())
+  bookingId       String
+  booking         Booking        @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  provider        PaymentProvider
+  transactionCode String         @unique
+  amount          Decimal        @db.Decimal(12, 2)
+  verifiedAt      DateTime       @default(now())
+  rawPayload      Json?
+  createdAt       DateTime       @default(now())
+
+  @@index([bookingId, verifiedAt])
+}
+
+model ActivityLog {
+  id          String    @id @default(cuid())
+  bookingId   String
+  booking     Booking   @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  staffUserId String?
+  staffUser   StaffUser? @relation(fields: [staffUserId], references: [id], onDelete: SetNull)
+  action      String
+  metadata    Json?
+  createdAt   DateTime  @default(now())
+
+  @@index([bookingId, createdAt])
+}
+
+model NotificationLog {
+  id             String             @id @default(cuid())
+  bookingId      String?
+  booking        Booking?           @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+  recipient      String
+  event          String
+  status         NotificationStatus
+  failureMessage String?
+  createdAt      DateTime           @default(now())
+
+  @@index([bookingId, createdAt])
+}
+
+model BookingStatusHistory {
+  id        String        @id @default(cuid())
+  bookingId String
+  booking   Booking       @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  from      BookingStatus
+  to        BookingStatus
+  createdAt DateTime      @default(now())
+
+  @@index([bookingId, createdAt])
+}

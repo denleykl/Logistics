@@ -1,0 +1,49 @@
+@import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@400;600;700;900&family=Inter:wght@400;500;600&display=swap');
+@import "tailwindcss";
+
+:root {
+  /* Public site: dark, industrial */
+  --color-navy: #0f1923;
+  --color-navy-light: #1a2a3a;
+  --color-navy-darker: #070e15;
+  --color-amber: #f5a623;
+  --color-amber-dark: #d4891a;
+  --color-cream: #f4f1eb;
+  --color-cream-border: #d1c9bc;
+  --color-slate: #c8d0da;
+  --color-slate-muted: #6b7a8a;
+
+  /* Staff panel: light, data-dense */
+  --color-dash-bg: #f7f8fa;
+  --color-dash-text: #1e2a3a;
+  --color-dash-muted: #64748b;
+  --color-dash-border: #e2e8f0;
+  --color-dash-accent: #d97706;
+  --color-status-success: #16a34a;
+  --color-status-pending: #eab308;
+  --color-status-danger: #dc2626;
+  --color-status-neutral: #94a3b8;
+}
+
+body {
+  font-family: 'Inter', sans-serif;
+}
+
+.font-display {
+  font-family: 'Barlow Condensed', sans-serif;
+}
+
+@keyframes marquee {
+  from { transform: translateX(0); }
+  to { transform: translateX(-33.33%); }
+}
+
+.animate-marquee {
+  animation: marquee 20s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-marquee {
+    animation: none;
+  }
+}
