@@ -15,6 +15,12 @@ export const dateTime = (iso: string) =>
 /** YYYY-MM-DD in Nairobi, for date inputs. */
 export const isoDay = (value: Date | string) => new Date(value).toLocaleDateString('en-CA', { timeZone: TIME_ZONE })
 
+/** A sole trader often gives the same name as person and company. Show it once. */
+export function clientNames({ clientName, companyName }: { clientName: string; companyName: string }): { main: string; contact: string | null } {
+  const normal = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase()
+  return { main: companyName, contact: normal(clientName) === normal(companyName) ? null : clientName }
+}
+
 export const CATEGORIES: Record<FleetCategory, string> = {
   LIGHT_COMMERCIAL: 'Pickups',
   MEDIUM_CARGO: 'Cargo trucks',
@@ -34,4 +40,3 @@ export const STATUS_LABELS: Record<BookingStatus, string> = {
   REJECTED: 'Rejected',
   CANCELLED: 'Cancelled',
 }
-export const STATUS_ORDER = Object.keys(STATUS_LABELS) as BookingStatus[]

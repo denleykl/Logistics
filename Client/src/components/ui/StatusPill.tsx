@@ -4,7 +4,7 @@ import type { BookingStatus } from '@/lib/types'
 /** Solid colours mean a machine is out or someone must act. Washes are in progress. Outlines are closed. */
 const STYLES: Record<BookingStatus, string> = {
   PENDING_REVIEW: 'border-amber bg-amber text-ink',
-  QUOTED: 'border-fog bg-fog text-ink',
+  QUOTED: 'border-faint bg-white text-ink',
   APPROVED: 'border-amber-wash bg-amber-wash text-amber-text',
   PAID: 'border-emerald-wash bg-emerald-wash text-emerald',
   ACTIVE: 'border-emerald bg-emerald text-white',

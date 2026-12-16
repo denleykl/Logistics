@@ -3,46 +3,51 @@
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import Notice from '@/components/ui/Notice'
-import StatusPill from '@/components/ui/StatusPill'
-import { date, dateTime, kes, months, STATUS_LABELS, STATUS_ORDER } from '@/lib/format'
+import { STATUS_LABELS } from '@/lib/format'
 import { staffSend } from '@/lib/request'
-import type { BookingList, BookingRow, BookingStatus } from '@/lib/types'
+import type { BookingList, BookingStatus } from '@/lib/types'
 import BookingDrawer from './BookingDrawer'
+import BookingTable, { type BookingGroup } from './BookingTable'
+import { CLOSED, countOf, viewOf, VIEWS, type ViewId } from './bookingViews'
 
 const REFRESH_MS = 30_000
 
-/** What someone needs to know at a glance, depending on where the booking is. */
-function Timing({ b, now }: { b: BookingRow; now: number }) {
-  if (b.status === 'APPROVED' && b.holdExpiresAt) {
-    const expired = new Date(b.holdExpiresAt).getTime() < now
-    return <span className={expired ? 'font-semibold text-red' : ''}>{expired ? 'Hold expired' : 'Hold ends'} {dateTime(b.holdExpiresAt)}</span>
-  }
-  if (b.status === 'ACTIVE' || b.status === 'OVERDUE') return <span className={b.status === 'OVERDUE' ? 'font-semibold text-red' : ''}>{b.status === 'OVERDUE' ? 'Ended' : 'Ends'} {date(b.endDate)}</span>
-  if (b.status === 'COMPLETED' || b.status === 'REJECTED' || b.status === 'CANCELLED') return <span className="text-muted">Requested {date(b.createdAt)}</span>
-  return <>Starts {date(b.startDate)}</>
+interface Loaded {
+  /** Identifies the filter these rows belong to, so rows from the previous one are never shown. */
+  key: string
+  groups: BookingGroup[]
+  counts: BookingList['counts']
+  total: number
+  pages: number
+  now: number
 }
 
 export default function Bookings() {
   const router = useRouter()
   const pathname = usePathname()
   const params = useSearchParams()
-  const status = params.get('status') as BookingStatus | null
+  const statusParam = params.get('status')
+  const status = statusParam && statusParam in STATUS_LABELS ? (statusParam as BookingStatus) : null
+  const viewParam = params.get('view')
+  const view: ViewId = status ? viewOf(status) : viewParam && viewParam in VIEWS ? (viewParam as ViewId) : 'open'
   const query = params.get('q') ?? ''
   const page = Number(params.get('page')) || 1
   const openId = params.get('booking')
+  // Closed work is looked up, not triaged, so it shows one status at a time.
+  const single = query ? null : (status ?? (view === 'closed' ? 'COMPLETED' : null))
+  const key = `${query}|${single ?? view}|${page}`
 
-  const [list, setList] = useState<BookingList | null>(null)
+  const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [error, setError] = useState('')
   const [search, setSearch] = useState(query)
-  const [now, setNow] = useState(0)
   const latest = useRef(0)
 
   const navigate = useCallback(
     (changes: Record<string, string | null>) => {
       const next = new URLSearchParams(params)
-      for (const [key, value] of Object.entries(changes)) {
-        if (value) next.set(key, value)
-        else next.delete(key)
+      for (const [name, value] of Object.entries(changes)) {
+        if (value) next.set(name, value)
+        else next.delete(name)
       }
       router.replace(`${pathname}${next.size ? `?${next}` : ''}`, { scroll: false })
     },
@@ -51,17 +56,31 @@ export default function Bookings() {
 
   const load = useCallback(async () => {
     const request = ++latest.current
-    const search = new URLSearchParams({ page: String(page), ...(status ? { status } : {}), ...(query ? { q: query } : {}) })
+    const fetchList = (filter: Record<string, string>) => staffSend<BookingList>(`bookings?${new URLSearchParams({ page: String(page), ...filter })}`)
     try {
-      const data = await staffSend<BookingList>(`bookings?${search}`)
+      // Search looks through every booking. A view loads each of its statuses, so one busy status cannot push out another.
+      const lists = query
+        ? [await fetchList({ q: query })]
+        : await Promise.all((single ? [single] : VIEWS[view].statuses).map((s) => fetchList({ status: s })))
       if (request !== latest.current) return // A newer filter has been chosen since.
-      setList(data)
-      setNow(Date.now())
+      const order = Object.values(VIEWS).flatMap((v) => v.statuses)
+      const groups = query
+        ? order.map((s) => ({ status: s, items: lists[0].items.filter((b) => b.status === s), total: lists[0].counts[s] ?? 0 }))
+        : lists.map((list, i) => ({ status: single ?? VIEWS[view].statuses[i], items: list.items, total: list.total }))
+      const paged = query || single ? lists[0] : null
+      setLoaded({
+        key,
+        groups: groups.filter((g) => g.items.length),
+        counts: lists[0].counts,
+        total: lists.reduce((sum, list) => sum + list.total, 0),
+        pages: paged ? Math.ceil(paged.total / paged.pageSize) : 1,
+        now: Date.now(),
+      })
       setError('')
     } catch (e) {
       if (request === latest.current) setError((e as Error).message)
     }
-  }, [status, query, page])
+  }, [query, single, view, page, key])
 
   useEffect(() => {
     const first = setTimeout(load, 0)
@@ -74,66 +93,68 @@ export default function Bookings() {
 
   useEffect(() => {
     if (search === query) return
-    const timer = setTimeout(() => navigate({ q: search || null, page: null }), 300)
+    const timer = setTimeout(() => navigate({ q: search.trim() || null, page: null }), 300)
     return () => clearTimeout(timer)
   }, [search, query, navigate])
 
-  const counts = list?.counts ?? {}
-  const all = Object.values(counts).reduce((sum, n) => sum + n, 0)
-  const tab = (on: boolean) => `flex items-center gap-2 border-b-4 px-1 pb-2 font-semibold whitespace-nowrap ${on ? 'border-amber text-ink' : 'border-transparent text-muted hover:text-ink'}`
-  const pages = list ? Math.ceil(list.total / list.pageSize) : 1
+  const counts = loaded?.counts ?? {}
+  const overdue = counts.OVERDUE ?? 0
+  const ready = loaded?.key === key ? loaded : null
+  const show = (next: ViewId) => navigate({ view: next === 'open' ? null : next, status: null, page: null })
 
   return (
     <>
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
         <h1 className="display text-3xl">Bookings</h1>
-        <input type="search" aria-label="Search bookings" placeholder="Reference, client, plate, receipt…" value={search} onChange={(e) => setSearch(e.target.value)} className="field max-w-80" />
+        <input type="search" aria-label="Search all bookings" placeholder="Reference, client, plate, receipt…" value={search} onChange={(e) => setSearch(e.target.value)} className="field sm:max-w-80" />
       </div>
 
-      <div role="group" aria-label="Filter by status" className="-mx-4 mb-5 flex gap-5 overflow-x-auto border-b border-line px-4 sm:mx-0 sm:px-0">
-        <button type="button" aria-pressed={!status} onClick={() => navigate({ status: null, page: null })} className={tab(!status)}>All <span className="tabular font-medium">{all}</span></button>
-        {STATUS_ORDER.map((s) => (
-          <button key={s} type="button" aria-pressed={status === s} onClick={() => navigate({ status: s, page: null })} className={tab(status === s)}>
-            {STATUS_LABELS[s]} <span className={`tabular font-medium ${s === 'OVERDUE' && counts[s] ? 'text-red' : ''}`}>{counts[s] ?? 0}</span>
-          </button>
-        ))}
-      </div>
+      {query ? (
+        <div className="mb-5 flex flex-wrap items-baseline gap-x-4 gap-y-1">
+          <p aria-live="polite">{ready ? <><strong className="tabular">{ready.total}</strong> {ready.total === 1 ? 'booking matches' : 'bookings match'} “{query}”</> : 'Searching…'}</p>
+          <button type="button" onClick={() => { setSearch(''); navigate({ q: null, page: null }) }} className="link font-semibold">Clear search</button>
+        </div>
+      ) : (
+        <>
+          <div role="group" aria-label="Show bookings" className="mb-5 grid grid-cols-3 border-b border-line sm:flex sm:gap-8">
+            {(Object.keys(VIEWS) as ViewId[]).map((id) => (
+              <button key={id} type="button" aria-pressed={view === id} onClick={() => show(id)} className="-mb-px flex flex-wrap items-baseline justify-center gap-x-2 border-b-4 border-transparent px-1 pb-2.5 text-lg font-semibold text-muted hover:text-ink aria-pressed:border-amber aria-pressed:text-ink">
+                {VIEWS[id].label}
+                <span className="tabular text-base font-medium">{loaded ? countOf(id, counts) : ''}</span>
+                {id === 'field' && overdue > 0 && <span className="tabular rounded-control bg-red px-1.5 text-[0.8125rem] font-semibold text-white">{overdue} overdue</span>}
+              </button>
+            ))}
+          </div>
+
+          {view === 'closed' && (
+            <div role="group" aria-label="Closed as" className="mb-5 flex flex-wrap gap-2">
+              {CLOSED.map((s) => (
+                <button key={s} type="button" aria-pressed={single === s} onClick={() => navigate({ view: 'closed', status: s, page: null })} className="chip">
+                  {STATUS_LABELS[s]} <span className="tabular font-medium">{counts[s] ?? 0}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          {status && view !== 'closed' && <button type="button" onClick={() => show(view)} className="link mb-5 font-semibold">Back to {VIEWS[view].label.toLowerCase()}</button>}
+        </>
+      )}
 
       {error && <Notice tone="error" className="mb-5">{error}</Notice>}
-      {!list && !error && <p role="status" className="py-10 text-muted">Loading bookings…</p>}
-      {list && list.items.length === 0 && (
+      {!ready && !error && <p role="status" className="py-10 text-muted">Loading bookings…</p>}
+      {ready && ready.groups.length === 0 && (
         <div className="bg-white px-6 py-14 text-center">
-          <p className="title text-lg">{query ? `Nothing matches “${query}”` : status ? `No bookings are ${STATUS_LABELS[status].toLowerCase()}` : 'No bookings yet'}</p>
-          <p className="mt-1 text-muted">{query ? 'Try a reference, company name, number plate or payment receipt.' : 'New quote requests from the website appear here.'}</p>
+          <p className="title text-lg">{query ? 'No bookings found' : single ? `No ${STATUS_LABELS[single].toLowerCase()} bookings` : VIEWS[view].empty}</p>
+          <p className="mt-1 text-muted">{query ? 'Try a reference, company name, number plate or payment receipt.' : view === 'open' ? 'New quote requests from the website appear here.' : 'Bookings move here as their status changes.'}</p>
         </div>
       )}
-      {list && list.items.length > 0 && (
-        <div className="overflow-x-auto bg-white">
-          <table className="data-table tabular">
-            <thead>
-              <tr><th>Reference</th><th>Client</th><th>Machine</th><th>Site</th><th className="!text-right">Value</th><th>Dates</th><th>Status</th></tr>
-            </thead>
-            <tbody>
-              {list.items.map((b) => (
-                <tr key={b.id} onClick={() => navigate({ booking: b.id })} className="cursor-pointer hover:bg-paper">
-                  <td><button type="button" className="link font-bold whitespace-nowrap">{b.referenceCode}</button></td>
-                  <td><span className="font-semibold">{b.companyName}</span><br /><span className="text-muted">{b.clientName}</span></td>
-                  <td className="min-w-48">{b.fleetItem.name}<br /><span className="plate mt-1 text-xs">{b.fleetItem.registrationOrAssetCode}</span></td>
-                  <td className="min-w-40">{b.siteLocation}</td>
-                  <td className="text-right whitespace-nowrap"><span className="font-semibold">{kes(b.totalQuoteAmount ?? b.monthlyRateSnapshot * b.durationMonths)}</span><br /><span className="text-muted">{months(b.durationMonths)}{b.totalQuoteAmount === null && ', estimate'}</span></td>
-                  <td className="whitespace-nowrap"><Timing b={b} now={now} /></td>
-                  <td><StatusPill status={b.status} /></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+      {ready && ready.groups.length > 0 && (
+        <BookingTable groups={ready.groups} now={ready.now} plain={view === 'closed' && !query} onOpen={(id) => navigate({ booking: id })} onShowAll={single || query ? undefined : (s) => navigate({ status: s, page: null })} />
       )}
-      {pages > 1 && (
+      {ready && ready.pages > 1 && (
         <nav aria-label="Pages" className="mt-5 flex items-center justify-between">
           <button type="button" disabled={page <= 1} onClick={() => navigate({ page: String(page - 1) })} className="btn btn-plain btn-sm">Newer</button>
-          <span className="tabular text-muted">Page {page} of {pages}</span>
-          <button type="button" disabled={page >= pages} onClick={() => navigate({ page: String(page + 1) })} className="btn btn-plain btn-sm">Older</button>
+          <span className="tabular text-muted">Page {page} of {ready.pages}</span>
+          <button type="button" disabled={page >= ready.pages} onClick={() => navigate({ page: String(page + 1) })} className="btn btn-plain btn-sm">Older</button>
         </nav>
       )}
 

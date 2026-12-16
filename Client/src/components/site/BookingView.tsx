@@ -4,7 +4,7 @@ import { Facts, Ledger, LedgerRow } from '@/components/ui/Ledger'
 import Machine from '@/components/ui/Machine'
 import Notice from '@/components/ui/Notice'
 import StatusPill from '@/components/ui/StatusPill'
-import { date, dateTime, kes, meter, months } from '@/lib/format'
+import { clientNames, date, dateTime, kes, meter, months } from '@/lib/format'
 import type { FullBooking, LimitedBooking, PaymentInstructions, TrackedBooking } from '@/lib/types'
 import BookingProgress from './BookingProgress'
 import TermsDocument from './TermsDocument'
@@ -90,6 +90,7 @@ function Limited({ booking }: { booking: LimitedBooking }) {
 }
 
 function Full({ booking: b }: { booking: FullBooking }) {
+  const client = clientNames(b)
   const closed = b.status === 'REJECTED' || b.status === 'CANCELLED'
   return (
     <div className="space-y-6">
@@ -104,7 +105,7 @@ function Full({ booking: b }: { booking: FullBooking }) {
           <div className="mb-5 flex flex-wrap items-center gap-3"><h2 className="title text-xl">{b.machine.name}</h2><span className="plate text-sm">{b.machine.registrationOrAssetCode}</span></div>
           <Facts
             items={[
-              ['Client', `${b.clientName}, ${b.companyName}`],
+              ['Client', client.contact ? `${client.contact}, ${client.main}` : client.main],
               ['Delivery site', b.siteLocation],
               ['Duration', months(b.durationMonths)],
               b.activatedAt ? ['Lease dates', `${date(b.activatedAt)} to ${date(b.endDate)}`] : ['Target start', date(b.startDate)],

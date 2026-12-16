@@ -8,8 +8,6 @@ import { CATEGORIES, kes } from '@/lib/format'
 import type { CatalogItem, FleetCategory, Terms } from '@/lib/types'
 import QuoteDialog from './QuoteDialog'
 
-const chip = (on: boolean) => `rounded-control border-[1.5px] px-3.5 py-1.5 font-semibold whitespace-nowrap ${on ? 'border-ink bg-ink text-white' : 'border-line bg-white hover:border-ink'}`
-
 export default function FleetCatalog({ items, terms }: { items: CatalogItem[]; terms: Terms }) {
   const router = useRouter()
   const [category, setCategory] = useState<FleetCategory | null>(null)
@@ -25,9 +23,9 @@ export default function FleetCatalog({ items, terms }: { items: CatalogItem[]; t
     <>
       <div className="flex flex-wrap items-center justify-between gap-x-8 gap-y-4">
         <div role="group" aria-label="Machine type" className="-mx-4 flex gap-2 overflow-x-auto px-4 py-1 sm:mx-0 sm:flex-wrap sm:px-0">
-          <button type="button" aria-pressed={!category} onClick={() => setCategory(null)} className={chip(!category)}>All types</button>
+          <button type="button" aria-pressed={!category} onClick={() => setCategory(null)} className="chip">All types</button>
           {categories.map((c) => (
-            <button key={c} type="button" aria-pressed={category === c} onClick={() => setCategory(c)} className={chip(category === c)}>{CATEGORIES[c]}</button>
+            <button key={c} type="button" aria-pressed={category === c} onClick={() => setCategory(c)} className="chip">{CATEGORIES[c]}</button>
           ))}
         </div>
         {leased > 0 && (
@@ -49,13 +47,13 @@ export default function FleetCatalog({ items, terms }: { items: CatalogItem[]; t
             const available = item.availability === 'AVAILABLE'
             return (
               <li key={item.id} className="flex flex-col bg-white">
-                <div className="relative flex h-52 items-end justify-center overflow-hidden border-b-4 border-ink bg-fog px-6">
+                <div className="relative flex h-52 items-end justify-center overflow-hidden border-b-4 border-ink bg-paper px-6">
                   {item.imageUrl ? (
                     // Staff can paste a photo address from any host, which next/image would reject.
                     // eslint-disable-next-line @next/next/no-img-element
                     <img src={item.imageUrl} alt={item.name} loading="lazy" className={`absolute inset-0 size-full object-cover ${available ? '' : 'grayscale'}`} />
                   ) : (
-                    <Machine category={item.category} className={`max-h-40 w-full ${available ? 'machine-on-fog' : 'machine-idle'}`} />
+                    <Machine category={item.category} className={`max-h-40 w-full ${available ? 'machine-on-paper' : 'machine-idle'}`} />
                   )}
                   <span className="absolute top-3 left-3">
                     <Pill className={available ? 'border-emerald bg-emerald text-white' : 'border-muted bg-white text-muted'}>{available ? 'Available' : 'Currently leased'}</Pill>

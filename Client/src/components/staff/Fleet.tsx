@@ -2,7 +2,8 @@
 
 import Link from 'next/link'
 import { useCallback, useEffect, useState } from 'react'
-import Dialog from '@/components/ui/Dialog'
+import Dash from '@/components/ui/Dash'
+import Dialog, { DialogFooter } from '@/components/ui/Dialog'
 import Field from '@/components/ui/Field'
 import Notice from '@/components/ui/Notice'
 import { Pill } from '@/components/ui/StatusPill'
@@ -14,19 +15,28 @@ import { useAction } from './useAction'
 
 const WARN_DAYS = 30
 
-/** Red once expired, amber within 30 days. */
+const daysUntil = (iso: string, now: number) => Math.ceil((new Date(iso).getTime() - now) / 86_400_000)
+const needsRenewal = (iso: string | null, now: number) => iso !== null && daysUntil(iso, now) <= WARN_DAYS
+
+/** A dash when nothing is entered, a plain date when all is well, colour only when someone has to act. */
 function Expiry({ value, now }: { value: string | null; now: number }) {
-  if (!value) return <span className="text-muted">Not recorded</span>
-  const days = Math.ceil((new Date(value).getTime() - now) / 86_400_000)
-  return <span className={days < 0 ? 'font-semibold text-red' : days <= WARN_DAYS ? 'font-semibold text-amber-text' : ''}>{date(value)}{days < 0 ? ', expired' : days <= WARN_DAYS ? `, ${days} days left` : ''}</span>
+  if (!value) return <Dash />
+  const days = daysUntil(value, now)
+  if (days > WARN_DAYS) return <>{date(value)}</>
+  return (
+    <>
+      {date(value)}<br />
+      <Pill className={days < 0 ? 'border-red bg-red text-white' : 'border-amber-wash bg-amber-wash text-amber-text'}>{days < 0 ? 'Expired' : days === 0 ? 'Expires today' : `${days} ${days === 1 ? 'day' : 'days'} left`}</Pill>
+    </>
+  )
 }
 
 function BlacklistDialog({ item, onClose, onDone }: { item: FleetListItem; onClose: () => void; onDone: () => Promise<void> }) {
-  const { busy, run, fieldErrors, formError } = useAction()
+  const { busy, run, formRef, fieldErrors, formError } = useAction()
   const [reason, setReason] = useState('')
   return (
     <Dialog variant="narrow" title={`Take ${item.name} off the catalog`} description={<span className="plate text-xs">{item.registrationOrAssetCode}</span>} onClose={onClose}>
-      <form className="space-y-4" onSubmit={(e) => {
+      <form id="blacklist-unit" ref={formRef} noValidate className="space-y-5" onSubmit={(e) => {
         e.preventDefault()
         void run(async () => {
           await staffSend(`fleet/${item.id}/blacklist`, 'POST', { reason })
@@ -36,7 +46,12 @@ function BlacklistDialog({ item, onClose, onDone }: { item: FleetListItem; onClo
         <p className="text-muted">Clients will not see it until you clear it. Bookings already quoted on it cannot be approved.</p>
         <Field label="Reason" error={fieldErrors.reason}><input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="500-hour service due" /></Field>
         {formError && <Notice tone="error">{formError}</Notice>}
-        <button type="submit" disabled={busy} className="btn btn-danger">{busy ? 'Saving…' : 'Blacklist unit'}</button>
+        <DialogFooter>
+          <div className="flex items-center justify-end gap-3">
+            <button type="button" onClick={onClose} className="btn btn-plain">Keep it listed</button>
+            <button type="submit" form="blacklist-unit" disabled={busy} className="btn btn-danger">{busy ? 'Saving…' : 'Blacklist unit'}</button>
+          </div>
+        </DialogFooter>
       </form>
     </Dialog>
   )
@@ -69,6 +84,7 @@ export default function Fleet() {
     setBlacklisting(null)
     await load()
   }
+  const expiring = items?.filter((i) => needsRenewal(i.inspectionExpiry, now) || needsRenewal(i.insuranceExpiry, now)).length ?? 0
   const summary = items && [
     [items.filter((i) => !i.isBlacklisted && !i.lockedBy).length, 'available'],
     [items.filter((i) => i.lockedBy).length, 'leased or reserved'],
@@ -80,7 +96,7 @@ export default function Fleet() {
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="display text-3xl">Fleet</h1>
-          {summary && <p className="tabular mt-1 text-muted">{summary.map(([n, label]) => `${n} ${label}`).join(', ')}</p>}
+          {summary && <p className="tabular mt-1 text-muted">{summary.map(([n, label]) => `${n} ${label}`).join(', ')}{expiring > 0 && <>. <span className="font-semibold text-amber-text">{expiring} {expiring === 1 ? 'needs its' : 'need their'} papers renewed</span></>}</p>}
         </div>
         <button type="button" onClick={() => setEditing('new')} className="btn btn-primary">Add a unit</button>
       </div>
@@ -91,18 +107,18 @@ export default function Fleet() {
         <div className="bg-white px-6 py-14 text-center"><p className="title text-lg">No units yet</p><p className="mt-1 text-muted">Add one here, or run <code>npm run db:seed</code> in Server/ for a starter fleet.</p></div>
       )}
       {items && items.length > 0 && (
-        <div className="overflow-x-auto bg-white">
-          <table className="data-table tabular">
-            <thead><tr><th>Unit</th><th className="!text-right">Monthly rate</th><th>Meter</th><th>NTSA inspection</th><th>Insurance</th><th>Status</th><th><span className="sr-only">Actions</span></th></tr></thead>
+        <div className="relative overflow-x-auto bg-white">
+          <table className="data-table stack-table tabular">
+            <thead><tr><th>Unit</th><th>Monthly rate</th><th>Meter</th><th>NTSA inspection</th><th>Insurance</th><th>Status</th><th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>
               {items.map((item) => (
                 <tr key={item.id}>
-                  <td className="min-w-56"><span className="font-semibold">{item.name}</span><br /><span className="plate mt-1 text-xs">{item.registrationOrAssetCode}</span> <span className="text-sm text-muted">{CATEGORIES[item.category]}</span></td>
-                  <td className="text-right whitespace-nowrap"><span className="font-semibold">{kes(item.monthlyRateKes)}</span><br /><span className="text-sm text-muted">transport from {kes(item.estimatedMobilizationKes)}</span></td>
-                  <td className="whitespace-nowrap">{meter(item.currentMeterReading, item.meterUnit)}</td>
-                  <td className="whitespace-nowrap"><Expiry value={item.inspectionExpiry} now={now} /></td>
-                  <td className="whitespace-nowrap"><Expiry value={item.insuranceExpiry} now={now} /></td>
-                  <td className="min-w-44">
+                  <td><span className="font-semibold">{item.name}</span><br /><span className="plate mt-1 text-xs">{item.registrationOrAssetCode}</span> <span className="text-sm text-muted">{CATEGORIES[item.category]}</span></td>
+                  <td className="whitespace-nowrap"><span className="font-semibold">{kes(item.monthlyRateKes)}</span><br /><span className="text-sm text-muted">+ transport from {kes(item.estimatedMobilizationKes)}</span></td>
+                  <td data-label="Meter" className="whitespace-nowrap">{item.currentMeterReading === null ? <Dash /> : meter(item.currentMeterReading, item.meterUnit)}</td>
+                  <td data-label="NTSA inspection" className="whitespace-nowrap"><Expiry value={item.inspectionExpiry} now={now} /></td>
+                  <td data-label="Insurance" className="whitespace-nowrap"><Expiry value={item.insuranceExpiry} now={now} /></td>
+                  <td className="lg:min-w-36">
                     {item.isBlacklisted ? (
                       <><Pill className="border-red bg-red-wash text-red">Off the catalog</Pill><p className="mt-1 max-w-60 text-sm text-muted">{item.blacklistReason}</p></>
                     ) : item.lockedBy ? (
@@ -111,8 +127,8 @@ export default function Fleet() {
                       <Pill className="border-emerald-wash bg-emerald-wash text-emerald">Available</Pill>
                     )}
                   </td>
-                  <td>
-                    <div className="flex justify-end gap-2">
+                  <td className="full">
+                    <div className="flex gap-2 lg:flex-col lg:items-stretch xl:flex-row xl:justify-end">
                       <button type="button" onClick={() => setEditing(item)} className="btn btn-plain btn-sm">Edit<span className="sr-only"> {item.registrationOrAssetCode}</span></button>
                       {item.isBlacklisted ? (
                         <button type="button" disabled={busy} onClick={() => run(async () => {

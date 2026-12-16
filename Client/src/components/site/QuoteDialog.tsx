@@ -70,11 +70,11 @@ export default function QuoteDialog({ item, terms, onClose }: Props) {
   }
 
   return (
-    <Dialog title={`Request a quote: ${item.name}`} description={<>{kes(item.monthlyRateKes)} a month, dry lease. <span className="plate text-xs">{item.registrationOrAssetCode}</span></>} onClose={onClose}>
+    <Dialog title={`Request a quote: ${item.name}`} description={<>{kes(item.monthlyRateKes)} a month. <span className="plate text-xs">{item.registrationOrAssetCode}</span></>} onClose={onClose}>
       <form ref={formRef} onSubmit={submit} noValidate className="space-y-8">
         <fieldset className="grid gap-x-5 gap-y-4 sm:grid-cols-2">
           <legend className="title mb-3 text-lg">The job</legend>
-          <Field label="Lease duration" error={fieldError('durationMonths')}>
+          <Field label="Hire duration" error={fieldError('durationMonths')}>
             <select {...set('durationMonths')}>{Array.from({ length: 36 }, (_, i) => <option key={i} value={i + 1}>{months(i + 1)}</option>)}</select>
           </Field>
           <Field label="Target start date" error={fieldError('startDate')}><input type="date" min={today} {...set('startDate')} /></Field>
@@ -102,7 +102,7 @@ export default function QuoteDialog({ item, terms, onClose }: Props) {
         </section>
 
         <section aria-labelledby="terms-summary">
-          <h3 id="terms-summary" className="title text-lg">Dry-lease terms, in short</h3>
+          <h3 id="terms-summary" className="title text-lg">The terms, in short</h3>
           <dl className="mt-3 grid gap-x-8 gap-y-4 sm:grid-cols-2">
             {terms.summary.map((t) => (
               <div key={t.title}>

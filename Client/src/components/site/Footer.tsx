@@ -1,18 +1,32 @@
 import Link from 'next/link'
+import { business, hasContact, phoneLink, whatsappLink } from '@/lib/business'
 import Wordmark from './Wordmark'
 
 export default function Footer() {
   return (
     <footer className="mt-auto bg-ink text-white">
-      <div className="mx-auto flex max-w-7xl flex-col gap-6 px-4 py-10 sm:flex-row sm:items-end sm:justify-between sm:px-8">
+      <div className="mx-auto grid max-w-7xl gap-x-16 gap-y-10 px-4 py-12 sm:grid-cols-2 sm:px-8 lg:grid-cols-[2fr_1fr_1fr]">
         <div>
           <Wordmark />
-          <p className="mt-3 max-w-sm text-faint">Monthly dry lease of commercial vehicles and plant machinery. Yard: Syokimau, Mombasa Road, Nairobi.</p>
+          <p className="mt-4 max-w-sm text-faint">Plant machinery and commercial vehicles for hire by the month, across Kenya.</p>
         </div>
-        <nav aria-label="Footer" className="flex flex-wrap gap-x-6 gap-y-2">
-          <Link href="/#fleet" className="link">Fleet</Link>
-          <Link href="/terms" className="link">Dry-Lease Agreement</Link>
-          <Link href="/quote" className="link">Track a booking</Link>
+        <address className="not-italic">
+          <h2 className="font-semibold">{hasContact ? 'Talk to us' : 'Our yard'}</h2>
+          <ul className="mt-3 space-y-2 text-faint">
+            {phoneLink && <li><a href={phoneLink} className="link tabular">{business.phone}</a></li>}
+            {whatsappLink && <li><a href={whatsappLink} target="_blank" rel="noopener" className="link">WhatsApp</a></li>}
+            {business.email && <li><a href={`mailto:${business.email}`} className="link">{business.email}</a></li>}
+            <li>{business.mapUrl ? <a href={business.mapUrl} target="_blank" rel="noopener" className="link">{business.yard}</a> : business.yard}</li>
+            {business.hours && <li>{business.hours}</li>}
+          </ul>
+        </address>
+        <nav aria-label="Footer">
+          <h2 className="font-semibold">Bookings</h2>
+          <ul className="mt-3 space-y-2 text-faint">
+            <li><Link href="/#fleet" className="link">Available machines</Link></li>
+            <li><Link href="/quote" className="link">Track a booking</Link></li>
+            <li><Link href="/terms" className="link">Terms of hire</Link></li>
+          </ul>
         </nav>
       </div>
     </footer>

@@ -139,21 +139,8 @@ export const machineWidth = (category: FleetCategory) => DRAWINGS[category].widt
 export default function Machine({ category, className = '' }: { category: FleetCategory; className?: string }) {
   const { left, width, height, art } = DRAWINGS[category]
   return (
-    <svg viewBox={`${left} ${-height} ${width} ${height}`} className={className} aria-hidden="true" focusable="false">
+    <svg viewBox={`${left} ${-height} ${width} ${height}`} className={`machine ${className}`} aria-hidden="true" focusable="false">
       {art}
-    </svg>
-  )
-}
-
-/** A person in a hard hat at the same scale, in outline because the client brings the operator. */
-export function OperatorOutline({ className = '' }: { className?: string }) {
-  return (
-    <svg viewBox="-4 -190 88 190" className={className} aria-hidden="true" focusable="false">
-      <g fill="none" stroke="currentColor" strokeWidth={6} strokeLinejoin="round">
-        <path d="M17-158Q17-186 40-186T63-158Z" />
-        <path d="M24-155Q25-134 40-134T56-155" />
-        <path d="M40-126H56Q68-125 70-112L78-62H64L60-84V-4H20V-84L16-62H2L10-112Q12-125 24-126ZM40-64V-4" />
-      </g>
     </svg>
   )
 }

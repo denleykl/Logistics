@@ -1,11 +1,12 @@
 'use client'
 
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import Dash from '@/components/ui/Dash'
 import Dialog from '@/components/ui/Dialog'
 import { Facts, Ledger, LedgerRow } from '@/components/ui/Ledger'
 import Notice from '@/components/ui/Notice'
 import StatusPill from '@/components/ui/StatusPill'
-import { date, dateTime, kes, meter, months, STATUS_LABELS } from '@/lib/format'
+import { clientNames, date, dateTime, kes, meter, months, STATUS_LABELS } from '@/lib/format'
 import { staffSend } from '@/lib/request'
 import type { AuditEntry, BookingDetail } from '@/lib/types'
 import { ApproveForm, CloseForm, CompleteForm, HandoverForm, leaseDates, NotesForm, PaymentForm, QuoteForm } from './BookingForms'
@@ -51,9 +52,12 @@ function describe(entry: AuditEntry): { text: string; failed?: boolean } {
   return { text: (ACTIONS[entry.action] ?? humanise(entry.action)) + detail }
 }
 
-const Section = ({ title, children }: { title: string; children: ReactNode }) => (
-  <section className="border-t border-line pt-5"><h3 className="title mb-3 text-lg">{title}</h3>{children}</section>
+const Section = ({ title, first = false, children }: { title: string; first?: boolean; children: ReactNode }) => (
+  <section className={first ? '' : 'border-t border-line pt-6'}><h3 className="title mb-4 text-lg">{title}</h3>{children}</section>
 )
+
+/** The footer buttons work from anywhere in the drawer, so when the step changes, scroll up to show it. */
+const bringIntoView = (step: HTMLElement | null) => step?.closest('.dialog-body')?.scrollTo({ top: 0 })
 
 interface Props {
   id: string
@@ -90,53 +94,54 @@ export default function BookingDrawer({ id, onClose, onOpen, onChange }: Props) 
   }
 
   const b = booking
+  const client = clientNames(b)
   const can = (status: BookingDetail['status']) => b.nextStatuses.includes(status)
   const closeKind = can('REJECTED') ? 'reject' : can('CANCELLED') ? 'cancel' : null
-  const insured = (iso: string | null) => (iso ? date(iso) : 'Not recorded')
+  const orDash = (value: string | null) => value ?? <Dash />
   // Remount forms when the booking changes, so they never keep values from the previous step.
   const step = `${b.status}-${b.amountPaid}-${b.totalQuoteAmount}`
+  const closeButton = closeKind && <button type="button" onClick={() => setClosing(true)} className="link text-[0.9375rem] font-semibold text-muted">{closeKind === 'reject' ? 'Reject request' : 'Cancel booking'}</button>
+  const form = { booking: b, onDone: refresh, secondary: closeButton }
 
   return (
-    <Dialog variant="drawer" title={b.referenceCode} description={<span className="flex items-center gap-3"><StatusPill status={b.status} />{b.companyName}</span>} onClose={onClose}>
-      <div className="space-y-7">
+    <Dialog variant="drawer" title={b.referenceCode} description={<span className="flex flex-wrap items-center gap-x-3 gap-y-1"><StatusPill status={b.status} /><span>{client.main}</span></span>} onClose={onClose}>
+      <div className="space-y-8">
         {error && <Notice tone="error">{error}</Notice>}
         {b.closureReason && <Notice>Reason given to the client: {b.closureReason}</Notice>}
-        {b.lockedBy && !['COMPLETED', 'REJECTED', 'CANCELLED'].includes(b.status) && (
-          <Notice tone="warning">This machine is held by <button type="button" className="link font-semibold" onClick={() => onOpen(b.lockedBy!.id)}>{b.lockedBy.referenceCode}</button> ({STATUS_LABELS[b.lockedBy.status].toLowerCase()}).</Notice>
-        )}
 
-        {!closing && b.nextStatuses.length > 0 && (
-          <div key={step} className="border-2 border-ink p-5">
-            {b.status === 'PENDING_REVIEW' && <QuoteForm booking={b} onDone={refresh} />}
-            {b.status === 'QUOTED' && (
+        {b.nextStatuses.length > 0 && (
+          // The step that moves this booking forward: a tinted band across the full width of the drawer.
+          <div key={closing ? 'closing' : step} ref={bringIntoView} className="-mx-5 -mt-6 space-y-5 border-b border-line bg-paper px-5 py-6 sm:-mx-8 sm:-mt-7 sm:px-8 sm:py-7">
+            {b.lockedBy && (
+              <Notice tone="warning">This machine is held by <button type="button" className="link font-semibold" onClick={() => onOpen(b.lockedBy!.id)}>{b.lockedBy.referenceCode}</button> ({STATUS_LABELS[b.lockedBy.status].toLowerCase()}).</Notice>
+            )}
+            {closing && closeKind ? (
+              <CloseForm booking={b} onDone={refresh} kind={closeKind} secondary={<button type="button" onClick={() => setClosing(false)} className="link text-[0.9375rem] font-semibold">Keep this booking</button>} />
+            ) : (
               <>
-                <ApproveForm booking={b} onDone={refresh} />
-                <details className="mt-5 border-t border-line pt-4"><summary className="font-semibold">Revise the quote instead</summary><div className="mt-4"><QuoteForm booking={b} onDone={refresh} /></div></details>
+                {b.status === 'PENDING_REVIEW' && <QuoteForm {...form} />}
+                {b.status === 'QUOTED' && (
+                  <>
+                    <ApproveForm {...form} />
+                    <details className="border-t border-line pt-4"><summary className="font-semibold">Revise the quote instead</summary><div className="mt-5"><QuoteForm booking={b} onDone={refresh} /></div></details>
+                  </>
+                )}
+                {b.status === 'APPROVED' && <PaymentForm {...form} />}
+                {b.status === 'PAID' && <HandoverForm {...form} />}
+                {(b.status === 'ACTIVE' || b.status === 'OVERDUE') && <CompleteForm {...form} />}
               </>
             )}
-            {b.status === 'APPROVED' && <PaymentForm booking={b} onDone={refresh} />}
-            {b.status === 'PAID' && <HandoverForm booking={b} onDone={refresh} />}
-            {(b.status === 'ACTIVE' || b.status === 'OVERDUE') && <CompleteForm booking={b} onDone={refresh} />}
           </div>
         )}
-        {closeKind && (closing ? (
-          <div className="border-2 border-red p-5">
-            <CloseForm booking={b} kind={closeKind} onDone={refresh} />
-            <button type="button" onClick={() => setClosing(false)} className="link mt-4 font-semibold">Keep this booking</button>
-          </div>
-        ) : (
-          <button type="button" onClick={() => setClosing(true)} className="btn btn-plain btn-sm">{closeKind === 'reject' ? 'Reject request' : 'Cancel booking'}</button>
-        ))}
 
-        <Section title="Client">
+        <Section title="Client" first>
           <Facts items={[
-            ['Contact', b.clientName],
-            ['Company', b.companyName],
-            ['Phone', b.clientPhone ? <a className="link" href={`tel:${b.clientPhone}`}>{b.clientPhone}</a> : 'Not recorded'],
+            ...((client.contact ? [['Company', client.main], ['Contact', client.contact]] : [['Client', client.main]]) as [string, ReactNode][]),
+            ['Phone', b.clientPhone ? <a className="link" href={`tel:${b.clientPhone}`}>{b.clientPhone}</a> : <Dash />],
             ['Email', <a key="email" className="link" href={`mailto:${b.clientEmail}`}>{b.clientEmail}</a>],
-            ['KRA PIN', b.kraPin ?? 'Not recorded'],
+            ['KRA PIN', orDash(b.kraPin)],
             ['Delivery site', b.siteLocation],
-            ['Terms accepted', b.termsAcceptedAt ? `${dateTime(b.termsAcceptedAt)} (${b.termsVersion})` : 'Not recorded'],
+            ['Terms accepted', b.termsAcceptedAt ? `${dateTime(b.termsAcceptedAt)} (${b.termsVersion})` : <Dash />],
             ['Requested', dateTime(b.createdAt)],
           ]} />
         </Section>
@@ -145,8 +150,8 @@ export default function BookingDrawer({ id, onClose, onOpen, onChange }: Props) 
           <Facts items={[
             ['Unit', <>{b.fleetItem.name} <span className="plate text-xs">{b.fleetItem.registrationOrAssetCode}</span></>],
             ['Lease', `${months(b.durationMonths)}. ${leaseDates(b)}`],
-            ['Insurance expires', insured(b.fleetItem.insuranceExpiry)],
-            ['NTSA inspection expires', insured(b.fleetItem.inspectionExpiry)],
+            ['Insurance expires', orDash(b.fleetItem.insuranceExpiry && date(b.fleetItem.insuranceExpiry))],
+            ['NTSA inspection expires', orDash(b.fleetItem.inspectionExpiry && date(b.fleetItem.inspectionExpiry))],
             ...(b.startMeterReading !== null ? ([['Starting meter', meter(b.startMeterReading, b.fleetItem.meterUnit)]] as [string, ReactNode][]) : []),
             ...(b.endMeterReading !== null ? ([['Closing meter', meter(b.endMeterReading, b.fleetItem.meterUnit)]] as [string, ReactNode][]) : []),
           ]} />
@@ -169,7 +174,7 @@ export default function BookingDrawer({ id, onClose, onOpen, onChange }: Props) 
           </Section>
         )}
 
-        <div key={b.staffNotes ?? ''} className="border-t border-line pt-5"><NotesForm booking={b} onDone={refresh} /></div>
+        <div key={b.staffNotes ?? ''} className="border-t border-line pt-6"><NotesForm booking={b} onDone={refresh} /></div>
 
         <Section title="History">
           <ol className="space-y-3">
