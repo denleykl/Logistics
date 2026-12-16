@@ -20,7 +20,7 @@ const addUnit = async (over: Record<string, unknown> = {}) => {
 }
 const request = (fleetItemId: string, over: Record<string, unknown> = {}) => ({
   fleetItemId, clientName: 'Kamau Njoroge', companyName: 'Ruiru Civil Works Ltd', kraPin: 'p051234567x', clientEmail: 'Kamau@Example.com', clientPhone: '0712 345 678',
-  siteLocation: 'Ruiru, Kiambu County', durationMonths: 3, startDate: new Date(Date.now() + 7 * DAY).toISOString().slice(0, 10), termsAccepted: true, termsVersion: 'DL-2026.1', ...over,
+  siteLocation: 'Ruiru, Kiambu County', durationMonths: 3, startDate: new Date(Date.now() + 7 * DAY).toISOString().slice(0, 10), termsAccepted: true, termsVersion: 'DL-2026.2', ...over,
 })
 const availability = async (id: string) => (await app.call('GET', '/api/quote/fleet')).body.find((i: { id: string }) => i.id === id)?.availability ?? 'HIDDEN'
 const idOf = async (ref: string) => (await query<{ id: string }>('SELECT id FROM "Booking" WHERE "referenceCode" = $1', [ref]))[0].id
@@ -82,7 +82,7 @@ test("Kamau's journey, from request to lease completion", async () => {
   const [row] = await query('SELECT * FROM "Booking" WHERE id = $1', [b.id])
   assert.deepEqual(
     [row.status, row.termsAccepted, row.termsVersion, row.kraPin, row.clientPhone, row.clientEmail, row.monthlyRateSnapshot],
-    ['PENDING_REVIEW', true, 'DL-2026.1', 'P051234567X', '+254712345678', 'kamau@example.com', 720_000],
+    ['PENDING_REVIEW', true, 'DL-2026.2', 'P051234567X', '+254712345678', 'kamau@example.com', 720_000],
   )
   assert.ok(row.termsAcceptedAt)
 
@@ -347,6 +347,45 @@ test('every SMS uses the cheap character set and fits in two segments', async ()
     assert.match(sms, /^[A-Za-z0-9 .,:;?!&()'"%+\-*=/@#_\n]+$/, `${event}: ${sms}`)
     assert.ok(sms.length <= 306, `${event} is ${sms.length} characters`)
   }
+})
+
+test('a callback needs only a name, a number and a few words, and waits until staff deal with it', async () => {
+  const ask = (over: Record<string, unknown> = {}, headers = {}) => app.call('POST', '/api/inquiries', { name: 'Achieng Otieno', phone: '0110 222 333', message: 'Digging a trench in Kisumu, not sure which machine', ...over }, headers)
+  assert.equal((await ask()).status, 201)
+  assert.equal((await ask({ name: 'Maria', phone: '+44 7911 123456' })).status, 201, 'a WhatsApp number from abroad is fine')
+  for (const [over, field] of [[{ name: '' }, 'name'], [{ phone: '12345' }, 'phone'], [{ message: ' ' }, 'message']] as const) assert.ok((await ask(over)).body.fields[field], field)
+  assert.equal((await ask({ name: 'Bot', website: 'https://spam.example' })).status, 201, 'bots are not told they were caught')
+
+  assert.equal((await app.call('GET', '/api/inquiries')).status, 401)
+  const open = await app.call('GET', '/api/inquiries', undefined, operations)
+  assert.deepEqual([open.body.open, open.body.items.map((i: { name: string }) => i.name)], [2, ['Achieng Otieno', 'Maria']])
+  assert.equal(open.body.items[0].phone, '+254110222333')
+  const { flushNotifications } = await import('../src/lib/notifications')
+  await flushNotifications()
+  assert.equal((await query(`SELECT 1 FROM "AuditLog" WHERE metadata->>'event' = 'NEW_INQUIRY' AND metadata->>'channel' = 'email'`)).length, 2)
+
+  const { id } = open.body.items[0]
+  assert.equal((await app.call('PATCH', `/api/inquiries/${id}`, { handled: true }, operations)).status, 200)
+  const handled = await app.call('GET', '/api/inquiries?view=handled', undefined, operations)
+  assert.deepEqual([handled.body.open, handled.body.items[0].id, handled.body.items[0].handledBy.name], [1, id, 'Ops'])
+  await app.call('PATCH', `/api/inquiries/${id}`, { handled: false }, operations)
+  assert.equal((await app.call('GET', '/api/inquiries', undefined, operations)).body.open, 2)
+
+  const sameVisitor = { 'x-forwarded-for': '41.90.7.7' }
+  const statuses = []
+  for (let i = 0; i < 6; i++) statuses.push((await ask({}, sameVisitor)).status)
+  assert.deepEqual(statuses, [201, 201, 201, 201, 201, 429])
+})
+
+test('the fleet list counts requests still waiting for each unit', async () => {
+  const unit = await addUnit()
+  const waiting = async () => (await app.call('GET', '/api/fleet', undefined, admin)).body.find((i: { id: string }) => i.id === unit).openRequests
+  assert.equal(await waiting(), 0)
+  const a = await submit(unit)
+  await bookingAt('QUOTED', unit)
+  assert.equal(await waiting(), 2)
+  await act(a.id, 'reject', { reason: 'Outside our area' })
+  assert.equal(await waiting(), 1)
 })
 
 test('audit entries cannot be changed or deleted', async () => {

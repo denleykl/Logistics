@@ -11,7 +11,7 @@ export interface Terms {
   sections: { heading: string; clauses: string[] }[]
 }
 
-export const CURRENT_TERMS_VERSION = 'DL-2026.1'
+export const CURRENT_TERMS_VERSION = 'DL-2026.2'
 
 const VERSIONS: Record<string, Terms> = {
   'DL-2026.1': {
@@ -97,6 +97,21 @@ const VERSIONS: Record<string, Terms> = {
       },
     ],
   },
+}
+
+/** Same agreement, clause for clause. Only the short summary is worded more plainly. */
+VERSIONS['DL-2026.2'] = {
+  ...VERSIONS['DL-2026.1'],
+  version: 'DL-2026.2',
+  summary: [
+    { title: 'Your own operator', text: 'You bring an NTSA-licensed driver or certified plant operator, on your payroll, so the machine is in hands you know.' },
+    { title: 'You handle fuel and daily checks', text: 'Diesel, greasing, and a look at the engine oil, coolant and hydraulic fluid each working day.' },
+    { title: 'We handle servicing', text: 'We plan and pay for scheduled maintenance, including the 250-hour engine and hydraulic service.' },
+    { title: 'The machine is insured', text: 'We carry comprehensive commercial or plant cover. It applies only while an authorised, licensed operator is at the controls.' },
+    { title: 'Safe on your site', text: 'You arrange overnight security, and the machine stays at the agreed site. It is GPS-tracked, which helps protect it too.' },
+    { title: '200 engine-hours a month included', text: 'That covers normal use. If you expect more, talk to us first so any extra cost is agreed before the work.' },
+    { title: 'Fair about damage', text: 'Normal wear is expected. You pay for damage from misuse, overloading, skipped daily checks or an unlicensed operator.' },
+  ],
 }
 
 export const currentTerms = () => VERSIONS[CURRENT_TERMS_VERSION]

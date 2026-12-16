@@ -17,6 +17,11 @@ const nextConfig: NextConfig = {
       '*.css': { loaders: ['@tailwindcss/turbopack'], as: '*.css' },
     },
   },
+  // Short addresses people are likely to type.
+  redirects: async () => [
+    { source: '/track', destination: '/quote', permanent: false },
+    { source: '/track/:referenceCode', destination: '/quote/:referenceCode', permanent: false },
+  ],
   headers: async () => [{ source: '/:path*', headers: securityHeaders }],
 }
 

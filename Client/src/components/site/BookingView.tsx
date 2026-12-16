@@ -13,25 +13,25 @@ import TrackForm from './TrackForm'
 function nextStep(b: FullBooking): ReactNode {
   switch (b.status) {
     case 'PENDING_REVIEW':
-      return 'We are checking the site and transport. Your official quote will arrive by email and SMS. The machine is not reserved yet.'
+      return 'We are working out transport to your site. Your quote will arrive by email and SMS, and there is nothing to pay yet. We reserve the machine once you are happy with the price.'
     case 'QUOTED':
-      return 'Your quote is ready. To go ahead, reply to our email with your LPO or call us. We then reserve the machine for you.'
+      return 'Your quote is ready. Take your time with it. When you are ready, reply to our email with your LPO or call us, and we will reserve the machine for you.'
     case 'APPROVED':
       return (
         <>
-          The machine is reserved for you{b.holdExpiresAt && <> until <strong>{dateTime(b.holdExpiresAt)}</strong></>}. Pay <strong>{kes(Math.max(0, b.quote!.upfrontDue - b.amountPaid))}</strong> to keep it.
+          The machine is reserved for you{b.holdExpiresAt && <> until <strong>{dateTime(b.holdExpiresAt)}</strong></>}. Pay <strong>{kes(Math.max(0, b.quote!.upfrontDue - b.amountPaid))}</strong> to keep it. If you need more time, please call us before then.
         </>
       )
     case 'PAID':
-      return 'Payment confirmed. We will call you to agree a delivery time. Please have your licensed operator on site to sign the handover checklist.'
+      return 'Thank you. Your payment is confirmed. We will call you to agree a delivery time. On the day, please have your licensed operator there, and someone who can check the machine with us and sign for it.'
     case 'ACTIVE':
-      return <>Your lease is running and ends on <strong>{date(b.endDate)}</strong>. Grease the machine and check its fluids every working day.</>
+      return <>Your lease is running and ends on <strong>{date(b.endDate)}</strong>. Please grease the machine and check its fluids every working day, and call us if anything does not look right.</>
     case 'OVERDUE':
-      return <>This lease ended on <strong>{date(b.endDate)}</strong> and the machine has not been returned. Contact us today to renew it or arrange collection.</>
+      return <>This lease ended on <strong>{date(b.endDate)}</strong> and the machine has not been returned. Please call us today so we can extend it or collect the machine.</>
     case 'COMPLETED':
-      return 'The machine is back at our yard and this lease is closed. Thank you.'
+      return 'The machine is back at our yard and everything is closed. Thank you for working with us.'
     case 'REJECTED':
-      return <>We could not offer this lease. {b.closureReason}</>
+      return <>We are sorry that we could not offer this lease. {b.closureReason}</>
     case 'CANCELLED':
       return <>This booking was cancelled. {b.closureReason}</>
   }
@@ -42,10 +42,10 @@ function HowToPay({ pay, due, reserved }: { pay: PaymentInstructions; due: numbe
   return (
     <section className="bg-white p-5 sm:p-7">
       <h2 className="title text-xl">How to pay</h2>
-      {due > 0 && <p className="mt-1 text-muted">Pay <strong className="tabular text-ink">{kes(due)}</strong> (month 1 plus transport) before dispatch.{!reserved && ' Please pay only after we confirm that the machine is reserved for you.'}</p>}
+      {due > 0 && <p className="mt-1 text-muted">Pay <strong className="tabular text-ink">{kes(due)}</strong> (first month plus transport) before delivery.{!reserved && ' To keep your money safe, please pay only after we confirm that the machine is reserved for you.'}</p>}
       {!pay.mpesa && !pay.bank && (
         <Notice className="mt-4" tone="warning">
-          Our finance team will send you payment details{phone || email ? <>, or contact us on {[phone, email].filter(Boolean).join(' or ')}</> : null}. Do not pay anyone until you have them from us.
+          We will send you our payment details{phone || email ? <>, or contact us on {[phone, email].filter(Boolean).join(' or ')}</> : null}. To keep your money safe, please do not pay anyone until you have them from us.
         </Notice>
       )}
       <div className="mt-4 grid gap-6 lg:grid-cols-2">
@@ -82,7 +82,7 @@ function Limited({ booking }: { booking: LimitedBooking }) {
       </div>
       <div className="bg-white p-5 sm:p-7">
         <h2 className="title mb-1 text-xl">Is this your booking?</h2>
-        <p className="mb-4 text-muted">Confirm a contact detail to see the quote, payments and agreement.</p>
+        <p className="mb-4 text-muted">To keep your details private, please confirm your phone or email to see the rest.</p>
         <TrackForm referenceCode={booking.referenceCode} />
       </div>
     </div>
@@ -108,7 +108,7 @@ function Full({ booking: b }: { booking: FullBooking }) {
               ['Client', client.contact ? `${client.contact}, ${client.main}` : client.main],
               ['Delivery site', b.siteLocation],
               ['Duration', months(b.durationMonths)],
-              b.activatedAt ? ['Lease dates', `${date(b.activatedAt)} to ${date(b.endDate)}`] : ['Target start', date(b.startDate)],
+              b.activatedAt ? ['Lease dates', `${date(b.activatedAt)} to ${date(b.endDate)}`] : ['Planned start', date(b.startDate)],
               ...(b.startMeterReading !== null ? ([['Starting meter', meter(b.startMeterReading, b.machine.meterUnit)]] as [string, ReactNode][]) : []),
               ...(b.endMeterReading !== null ? ([['Closing meter', meter(b.endMeterReading, b.machine.meterUnit)]] as [string, ReactNode][]) : []),
             ]}
@@ -116,10 +116,10 @@ function Full({ booking: b }: { booking: FullBooking }) {
         </section>
 
         <section className="bg-white p-5 sm:p-7">
-          <h2 className="title text-xl">{b.quote ? 'Official quote' : 'Estimate'}</h2>
+          <h2 className="title text-xl">{b.quote ? 'Your quote' : 'Estimate'}</h2>
           <Ledger className="mt-2">
             <LedgerRow label={`${months(b.durationMonths)} × ${kes(b.monthlyRate)}`} value={kes(b.monthlyRate * b.durationMonths)} />
-            <LedgerRow label="Mobilization (transport to site)" value={b.quote ? kes(b.quote.mobilizationFee) : 'To be confirmed'} />
+            <LedgerRow label="Transport to your site" value={b.quote ? kes(b.quote.mobilizationFee) : 'To be confirmed'} />
             {b.quote && <LedgerRow label="VAT (16%)" value={b.quote.vatAmount === null ? 'Not applied' : kes(b.quote.vatAmount)} />}
             {b.quote && <LedgerRow strong label="Total" value={kes(b.quote.total)} />}
           </Ledger>
@@ -154,7 +154,7 @@ export default function BookingView({ booking }: { booking: TrackedBooking }) {
         <StatusPill status={booking.status} />
       </div>
       {booking.access === 'full' ? <Full booking={booking} /> : <Limited booking={booking} />}
-      <p className="mt-10"><Link href="/#fleet" className="link font-semibold">See the rest of the fleet</Link></p>
+      <p className="mt-10"><Link href="/fleet" className="link font-semibold">See the rest of the fleet</Link></p>
     </>
   )
 }

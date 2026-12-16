@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { addMonths, nairobiDay, parseNairobiDay } from './dates'
-import { normalizeKenyanPhone } from './phone'
+import { normalizeAnyPhone, normalizeKenyanPhone } from './phone'
 
 const text = (label: string, max: number, min = 2) =>
   z.string({ error: `${label} is required.` }).trim().min(min, `${label} is required.`).max(max, `${label} is too long (${max} characters at most).`)
@@ -16,7 +16,7 @@ export const KRA_PIN = /^[AP]\d{9}[A-Z]$/
 
 export const quoteRequestSchema = z.object({
   fleetItemId: z.string({ error: 'Choose a machine.' }).min(1, 'Choose a machine.').max(60),
-  clientName: text('Full name', 120),
+  clientName: text('Your name', 120),
   companyName: text('Company name', 160),
   kraPin: z.string({ error: 'KRA PIN is required.' }).transform((v) => v.replace(/\s/g, '').toUpperCase()).refine((v) => KRA_PIN.test(v), 'Enter a valid KRA PIN, like P051234567X.'),
   clientEmail: z.string({ error: 'Email is required.' }).trim().toLowerCase().pipe(z.email('Enter a valid email address.').max(200)),
@@ -40,6 +40,21 @@ export const quoteRequestSchema = z.object({
   termsAccepted: z.literal(true, { error: 'You must accept the Dry-Lease Terms & Conditions.' }),
   termsVersion: z.string({ error: 'Terms version is missing. Reload the page.' }).max(40),
 })
+
+export const inquirySchema = z.object({
+  name: z.string({ error: 'Please tell us your name.' }).trim().min(2, 'Please tell us your name.').max(120, 'Please shorten your name a little.'),
+  phone: z.string({ error: 'Add a number we can reach you on.' }).transform((value, ctx) => {
+    const phone = normalizeAnyPhone(value)
+    if (phone) return phone
+    ctx.addIssue({ code: 'custom', message: 'That number does not look right. Try it like 0712 345 678.' })
+    return z.NEVER
+  }),
+  message: z.string({ error: 'Tell us a little about the job.' }).trim().min(3, 'Tell us a little about the job.').max(1000, 'Keep this under 1,000 characters. We can cover the rest on the phone.'),
+  /** Hidden on the page. People leave it empty and form-filling bots do not. */
+  website: z.string().max(500).optional(),
+})
+export const listInquiriesSchema = z.object({ view: z.enum(['open', 'handled']).default('open') })
+export const updateInquirySchema = z.object({ handled: z.boolean() })
 
 export const loginSchema = z.object({
   email: z.string({ error: 'Enter your email.' }).trim().toLowerCase().min(1, 'Enter your email.').max(200),

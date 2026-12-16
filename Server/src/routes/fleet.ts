@@ -9,13 +9,13 @@ import { requireAuth, staffOf } from '../middleware/requireAuth'
 const router = Router()
 router.use(requireAuth)
 
-/** All units, including hidden ones, with the booking that currently holds each. */
+/** All units, including hidden ones, with the booking that holds each and how many requests are waiting for it. */
 router.get('/', async (_req, res) => {
   const items = await prisma.fleetItem.findMany({
-    include: { bookings: { where: { status: { in: LOCKING_STATUSES } }, select: { id: true, referenceCode: true, status: true, companyName: true, endDate: true }, take: 1 } },
+    include: { bookings: { where: { status: { in: LOCKING_STATUSES } }, select: { id: true, referenceCode: true, status: true, companyName: true, endDate: true }, take: 1 }, _count: { select: { bookings: { where: { status: { in: ['PENDING_REVIEW', 'QUOTED'] } } } } } },
     orderBy: [{ category: 'asc' }, { name: 'asc' }],
   })
-  res.json(items.map(({ bookings, ...item }) => ({ ...item, lockedBy: bookings[0] ?? null })))
+  res.json(items.map(({ bookings, _count, ...item }) => ({ ...item, lockedBy: bookings[0] ?? null, openRequests: _count.bookings })))
 })
 
 const duplicateCode = (error: unknown, code?: string): never => {

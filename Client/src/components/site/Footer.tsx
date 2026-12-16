@@ -21,10 +21,11 @@ export default function Footer() {
           </ul>
         </address>
         <nav aria-label="Footer">
-          <h2 className="font-semibold">Bookings</h2>
+          <h2 className="font-semibold">Find your way</h2>
           <ul className="mt-3 space-y-2 text-faint">
-            <li><Link href="/#fleet" className="link">Available machines</Link></li>
+            <li><Link href="/fleet" className="link">Our fleet</Link></li>
             <li><Link href="/quote" className="link">Track a booking</Link></li>
+            <li><Link href="/#talk" className="link">Ask for a callback</Link></li>
             <li><Link href="/terms" className="link">Terms of hire</Link></li>
           </ul>
         </nav>

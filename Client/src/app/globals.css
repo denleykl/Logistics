@@ -397,11 +397,6 @@
     --dark: var(--color-ink);
     --cut: var(--color-amber);
   }
-  .machine-on-paper {
-    --body: var(--color-amber);
-    --dark: var(--color-ink);
-    --cut: var(--color-paper);
-  }
   .machine-on-fog {
     --body: var(--color-amber);
     --dark: var(--color-ink);
@@ -411,7 +406,7 @@
   .machine-idle {
     --body: var(--color-faint);
     --dark: var(--color-muted);
-    --cut: var(--color-paper);
+    --cut: var(--color-fog);
   }
 }
 

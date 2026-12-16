@@ -11,10 +11,11 @@ import { poolConfig } from '../lib/prisma-config'
  * prints the exact commands that bring the two back in line.
  */
 const MIGRATIONS = readdirSync(join(__dirname, '../../prisma/migrations')).filter((name) => /^\d{14}_/.test(name)).sort()
-const [INIT, LEASING, DRY_LEASE] = MIGRATIONS
+const [INIT, LEASING, DRY_LEASE, INQUIRIES] = MIGRATIONS
 
 /** Columns that exist only after each migration. */
 const FINGERPRINTS: [migration: string, columns: string[]][] = [
+  [INQUIRIES, ['Inquiry.handledAt']],
   [DRY_LEASE, ['FleetItem.registrationOrAssetCode', 'Booking.fleetItemId', 'Booking.termsVersion', 'Payment.mpesaOrBankRef', 'AuditLog.action', 'StaffUser.isActive', 'ReferenceCounter.lastValue']],
   [LEASING, ['Booking.referenceCode', 'Booking.leaseMonths', 'Booking.heldFromStatus', 'Vehicle.monthlyRate', 'Vehicle.category', 'Driver.status', 'PaymentTransaction.transactionCode', 'ActivityLog.action', 'NotificationLog.event', 'BookingStatusHistory.from']],
   [INIT, ['Booking.customerName', 'Vehicle.plate', 'Driver.name', 'StaffUser.passwordHash']],

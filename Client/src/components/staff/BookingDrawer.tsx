@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import Dash from '@/components/ui/Dash'
 import Dialog from '@/components/ui/Dialog'
 import { Facts, Ledger, LedgerRow } from '@/components/ui/Ledger'
@@ -9,6 +9,7 @@ import StatusPill from '@/components/ui/StatusPill'
 import { clientNames, date, dateTime, kes, meter, months, STATUS_LABELS } from '@/lib/format'
 import { staffSend } from '@/lib/request'
 import type { AuditEntry, BookingDetail } from '@/lib/types'
+import PhoneLinks from './PhoneLinks'
 import { ApproveForm, CloseForm, CompleteForm, HandoverForm, leaseDates, NotesForm, PaymentForm, QuoteForm } from './BookingForms'
 
 const ACTIONS: Record<string, string> = {
@@ -56,9 +57,6 @@ const Section = ({ title, first = false, children }: { title: string; first?: bo
   <section className={first ? '' : 'border-t border-line pt-6'}><h3 className="title mb-4 text-lg">{title}</h3>{children}</section>
 )
 
-/** The footer buttons work from anywhere in the drawer, so when the step changes, scroll up to show it. */
-const bringIntoView = (step: HTMLElement | null) => step?.closest('.dialog-body')?.scrollTo({ top: 0 })
-
 interface Props {
   id: string
   onClose: () => void
@@ -83,6 +81,15 @@ export default function BookingDrawer({ id, onClose, onOpen, onChange }: Props) 
     const first = setTimeout(load, 0)
     return () => clearTimeout(first)
   }, [load])
+
+  // The drawer opens at the contact card. After that, the footer buttons work from anywhere in it, so
+  // when one of them changes the step, scroll to the new one.
+  const opened = useRef(false)
+  const bringIntoView = useCallback((step: HTMLElement | null) => {
+    const body = step?.closest('.dialog-body')
+    if (body && opened.current) body.scrollTop += step!.getBoundingClientRect().top - body.getBoundingClientRect().top
+    if (body) opened.current = true
+  }, [])
 
   const refresh = async () => {
     setClosing(false)
@@ -109,9 +116,20 @@ export default function BookingDrawer({ id, onClose, onOpen, onChange }: Props) 
         {error && <Notice tone="error">{error}</Notice>}
         {b.closureReason && <Notice>Reason given to the client: {b.closureReason}</Notice>}
 
+        {/* First, so whoever picks up the phone can confirm who is calling without scrolling. */}
+        <section aria-label="Client contact">
+          <Facts items={[
+            ...((client.contact ? [['Company', client.main], ['Contact person', client.contact]] : [['Client', client.main]]) as [string, ReactNode][]),
+            ['Phone', b.clientPhone ? <PhoneLinks key="phone" phone={b.clientPhone} /> : <Dash />],
+            ['Email', <a key="email" className="link" href={`mailto:${b.clientEmail}`}>{b.clientEmail}</a>],
+            ['KRA PIN', orDash(b.kraPin)],
+            ['Delivery site', b.siteLocation],
+          ]} />
+        </section>
+
         {b.nextStatuses.length > 0 && (
           // The step that moves this booking forward: a tinted band across the full width of the drawer.
-          <div key={closing ? 'closing' : step} ref={bringIntoView} className="-mx-5 -mt-6 space-y-5 border-b border-line bg-paper px-5 py-6 sm:-mx-8 sm:-mt-7 sm:px-8 sm:py-7">
+          <div key={closing ? 'closing' : step} ref={bringIntoView} className="-mx-5 space-y-5 border-y border-line bg-paper px-5 py-6 sm:-mx-8 sm:px-8 sm:py-7">
             {b.lockedBy && (
               <Notice tone="warning">This machine is held by <button type="button" className="link font-semibold" onClick={() => onOpen(b.lockedBy!.id)}>{b.lockedBy.referenceCode}</button> ({STATUS_LABELS[b.lockedBy.status].toLowerCase()}).</Notice>
             )}
@@ -134,22 +152,12 @@ export default function BookingDrawer({ id, onClose, onOpen, onChange }: Props) 
           </div>
         )}
 
-        <Section title="Client" first>
-          <Facts items={[
-            ...((client.contact ? [['Company', client.main], ['Contact', client.contact]] : [['Client', client.main]]) as [string, ReactNode][]),
-            ['Phone', b.clientPhone ? <a className="link" href={`tel:${b.clientPhone}`}>{b.clientPhone}</a> : <Dash />],
-            ['Email', <a key="email" className="link" href={`mailto:${b.clientEmail}`}>{b.clientEmail}</a>],
-            ['KRA PIN', orDash(b.kraPin)],
-            ['Delivery site', b.siteLocation],
-            ['Terms accepted', b.termsAcceptedAt ? `${dateTime(b.termsAcceptedAt)} (${b.termsVersion})` : <Dash />],
-            ['Requested', dateTime(b.createdAt)],
-          ]} />
-        </Section>
-
-        <Section title="Machine">
+        <Section title="Machine" first={b.nextStatuses.length > 0}>
           <Facts items={[
             ['Unit', <>{b.fleetItem.name} <span className="plate text-xs">{b.fleetItem.registrationOrAssetCode}</span></>],
             ['Lease', `${months(b.durationMonths)}. ${leaseDates(b)}`],
+            ['Requested', dateTime(b.createdAt)],
+            ['Terms accepted', b.termsAcceptedAt ? `${dateTime(b.termsAcceptedAt)} (${b.termsVersion})` : <Dash />],
             ['Insurance expires', orDash(b.fleetItem.insuranceExpiry && date(b.fleetItem.insuranceExpiry))],
             ['NTSA inspection expires', orDash(b.fleetItem.inspectionExpiry && date(b.fleetItem.inspectionExpiry))],
             ...(b.startMeterReading !== null ? ([['Starting meter', meter(b.startMeterReading, b.fleetItem.meterUnit)]] as [string, ReactNode][]) : []),

@@ -174,8 +174,23 @@ model StaffUser {
   isActive     Boolean    @default(true)
   payments     Payment[]
   auditLogs    AuditLog[]
+  inquiries    Inquiry[]
   createdAt    DateTime   @default(now())
   updatedAt    DateTime   @default(now()) @updatedAt
+}
+
+/// A callback request from the homepage. Not a booking: no machine, dates or KRA PIN.
+model Inquiry {
+  id          String     @id @default(cuid())
+  name        String
+  phone       String // E.164
+  message     String
+  handledAt   DateTime? // null = still to be called back
+  handledById String?
+  handledBy   StaffUser? @relation(fields: [handledById], references: [id], onDelete: SetNull)
+  createdAt   DateTime   @default(now())
+
+  @@index([handledAt, createdAt])
 }
 
 /// Append-only. A database trigger (see migration) rejects changes to logged facts.

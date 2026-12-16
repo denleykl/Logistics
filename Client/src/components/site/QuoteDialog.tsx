@@ -56,13 +56,13 @@ export default function QuoteDialog({ item, terms, onClose }: Props) {
 
   if (result) {
     return (
-      <Dialog title="Request sent" onClose={onClose} variant="narrow">
-        <p>Your reference is</p>
+      <Dialog title="Thank you. We have your request" onClose={onClose} variant="narrow">
+        <p>Your booking reference is</p>
         <p className="display tabular my-2 text-4xl">{result.referenceCode}</p>
-        <p className="text-muted">We have sent it to {form.clientEmail} and {form.clientPhone}. Our operations team will work out transport to {form.siteLocation} and send your official quote.</p>
-        <Notice className="mt-5">The {item.name} is not reserved yet. It stays open to others until you accept the quote and we approve the booking.</Notice>
+        <p className="text-muted">We have also sent it to {form.clientEmail} and {form.clientPhone}. Next, we work out transport to {form.siteLocation} and send you the full price.</p>
+        <Notice className="mt-5">There is nothing to pay now. Once you are happy with the quote, tell us and we will reserve the {item.name} for you. Until then it stays open to others.</Notice>
         <div className="mt-6 flex flex-wrap gap-3">
-          <Link href={`/quote/${result.referenceCode}?k=${result.trackingKey}`} className="btn btn-primary">Track this request</Link>
+          <Link href={`/quote/${result.referenceCode}?k=${result.trackingKey}`} className="btn btn-primary">Follow this request</Link>
           <button type="button" onClick={onClose} className="btn btn-plain">Back to the fleet</button>
         </div>
       </Dialog>
@@ -70,39 +70,40 @@ export default function QuoteDialog({ item, terms, onClose }: Props) {
   }
 
   return (
-    <Dialog title={`Request a quote: ${item.name}`} description={<>{kes(item.monthlyRateKes)} a month. <span className="plate text-xs">{item.registrationOrAssetCode}</span></>} onClose={onClose}>
+    <Dialog title={`Get a quote for the ${item.name}`} description={<>{kes(item.monthlyRateKes)} a month. <span className="plate text-xs">{item.registrationOrAssetCode}</span></>} onClose={onClose}>
       <form ref={formRef} onSubmit={submit} noValidate className="space-y-8">
+        <p className="text-lg">Sending this is free. You pay only after you have seen the full price and we have reserved the machine.</p>
         <fieldset className="grid gap-x-5 gap-y-4 sm:grid-cols-2">
-          <legend className="title mb-3 text-lg">The job</legend>
-          <Field label="Hire duration" error={fieldError('durationMonths')}>
+          <legend className="title mb-3 text-lg">About the job</legend>
+          <Field label="How long do you need it?" error={fieldError('durationMonths')}>
             <select {...set('durationMonths')}>{Array.from({ length: 36 }, (_, i) => <option key={i} value={i + 1}>{months(i + 1)}</option>)}</select>
           </Field>
-          <Field label="Target start date" error={fieldError('startDate')}><input type="date" min={today} {...set('startDate')} /></Field>
-          <Field label="Delivery site" hint="Town and county, plus a landmark if it helps." error={fieldError('siteLocation')} className="sm:col-span-2">
+          <Field label="When would you like it?" error={fieldError('startDate')}><input type="date" min={today} {...set('startDate')} /></Field>
+          <Field label="Where is the site?" hint="Town and county. A landmark helps too." error={fieldError('siteLocation')} className="sm:col-span-2">
             <input autoComplete="off" placeholder="Ruiru, Kiambu County" {...set('siteLocation')} />
           </Field>
         </fieldset>
 
         <fieldset className="grid gap-x-5 gap-y-4 sm:grid-cols-2">
-          <legend className="title mb-3 text-lg">Your company</legend>
-          <Field label="Full name" error={fieldError('clientName')}><input autoComplete="name" {...set('clientName')} /></Field>
+          <legend className="title mb-3 text-lg">About you</legend>
+          <Field label="Your name" error={fieldError('clientName')}><input autoComplete="name" {...set('clientName')} /></Field>
           <Field label="Company name" error={fieldError('companyName')}><input autoComplete="organization" {...set('companyName')} /></Field>
-          <Field label="Phone" hint="We send updates here by SMS." error={fieldError('clientPhone')}><input type="tel" autoComplete="tel" placeholder="0712 345 678" {...set('clientPhone')} /></Field>
+          <Field label="Phone" hint="We will text you updates here." error={fieldError('clientPhone')}><input type="tel" autoComplete="tel" placeholder="0712 345 678" {...set('clientPhone')} /></Field>
           <Field label="Email" error={fieldError('clientEmail')}><input type="email" autoComplete="email" {...set('clientEmail')} /></Field>
-          <Field label="KRA PIN" hint="For your invoice, like P051234567X." error={fieldError('kraPin')}><input autoComplete="off" autoCapitalize="characters" maxLength={14} className="uppercase" {...set('kraPin')} /></Field>
+          <Field label="KRA PIN" hint="We need this for your invoice. It looks like P051234567X." error={fieldError('kraPin')}><input autoComplete="off" autoCapitalize="characters" maxLength={14} className="uppercase" {...set('kraPin')} /></Field>
         </fieldset>
 
         <section aria-labelledby="estimate" className="bg-paper px-5 py-4">
-          <h3 id="estimate" className="title text-lg">Estimate</h3>
+          <h3 id="estimate" className="title text-lg">What it should cost</h3>
           <Ledger className="mt-1">
             <LedgerRow label={`${months(form.durationMonths)} × ${kes(item.monthlyRateKes)}`} value={kes(item.monthlyRateKes * form.durationMonths)} />
             <LedgerRow label="Transport to site" value={item.estimatedMobilizationKes ? `from ${kes(item.estimatedMobilizationKes)}` : 'In your quote'} />
           </Ledger>
-          <p className="mt-2 text-sm text-muted">Your official quote sets the exact transport cost, and VAT where it applies.</p>
+          <p className="mt-2 text-sm text-muted">Your quote will show the exact transport cost, and VAT if it applies.</p>
         </section>
 
         <section aria-labelledby="terms-summary">
-          <h3 id="terms-summary" className="title text-lg">The terms, in short</h3>
+          <h3 id="terms-summary" className="title text-lg">What to expect, in plain words</h3>
           <dl className="mt-3 grid gap-x-8 gap-y-4 sm:grid-cols-2">
             {terms.summary.map((t) => (
               <div key={t.title}>
@@ -120,9 +121,9 @@ export default function QuoteDialog({ item, terms, onClose }: Props) {
           {fieldError('termsAccepted') && <p className="mt-1.5 text-sm font-medium text-red">{fieldError('termsAccepted')}</p>}
         </section>
 
-        {error && <Notice tone="error">{Object.keys(error.fields).length > 1 ? `Check ${Object.keys(error.fields).length} fields above.` : error.message}</Notice>}
+        {error && <Notice tone="error">{Object.keys(error.fields).length > 1 ? `Almost there. ${Object.keys(error.fields).length} answers above need another look.` : error.message}</Notice>}
         <button type="submit" disabled={busy || !accepted} className="btn btn-primary w-full text-lg">{busy ? 'Sending request…' : 'Request quote'}</button>
-        {!accepted && <p className="-mt-5 text-center text-sm text-muted">Accept the terms to send your request.</p>}
+        {!accepted && <p className="-mt-5 text-center text-sm text-muted">Tick the box above when you have read the terms.</p>}
       </form>
 
       {readingTerms && (

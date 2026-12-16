@@ -124,7 +124,7 @@ export default function Fleet() {
                     ) : item.lockedBy ? (
                       <><Pill className="border-ink bg-ink text-white">{item.lockedBy.status === 'ACTIVE' || item.lockedBy.status === 'OVERDUE' ? 'On lease' : 'Reserved'}</Pill><p className="mt-1 text-sm"><Link href={`/staff?booking=${item.lockedBy.id}`} className="link">{item.lockedBy.referenceCode}</Link></p></>
                     ) : (
-                      <Pill className="border-emerald-wash bg-emerald-wash text-emerald">Available</Pill>
+                      <><Pill className="border-emerald-wash bg-emerald-wash text-emerald">Available</Pill>{item.openRequests > 0 && <p className="mt-1 text-sm whitespace-nowrap"><Link href={`/staff?q=${encodeURIComponent(item.registrationOrAssetCode)}`} className="text-muted hover:underline">{item.openRequests} open {item.openRequests === 1 ? 'request' : 'requests'}</Link></p>}</>
                     )}
                   </td>
                   <td className="full">

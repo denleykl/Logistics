@@ -7,6 +7,7 @@ import { describeError, errorHandler } from './middleware/errors'
 import authRoutes from './routes/auth'
 import bookingRoutes from './routes/bookings'
 import fleetRoutes from './routes/fleet'
+import inquiryRoutes from './routes/inquiries'
 import quoteRoutes from './routes/quote'
 
 const loginLimit = (limit: number, key?: 'email') =>
@@ -50,6 +51,7 @@ export function createApp() {
   app.use('/api/auth', authRoutes)
   app.use('/api/bookings', bookingRoutes)
   app.use('/api/fleet', fleetRoutes)
+  app.use('/api/inquiries', inquiryRoutes)
 
   app.use((_req, res) => {
     res.status(404).json({ error: 'No such endpoint.', code: 'NOT_FOUND' })

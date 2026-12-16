@@ -85,6 +85,14 @@ export interface FleetItem {
 }
 export interface FleetListItem extends FleetItem {
   lockedBy: { id: string; referenceCode: string; status: BookingStatus; companyName: string; endDate: string | null } | null
+  /** Requests and quotes still waiting for this unit. */
+  openRequests: number
+}
+
+export interface InquiryList {
+  items: { id: string; name: string; phone: string; message: string; createdAt: string; handledAt: string | null; handledBy: { name: string } | null }[]
+  /** How many are still waiting, whichever view is listed. */
+  open: number
 }
 
 export interface BookingRow {

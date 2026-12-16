@@ -1,6 +1,7 @@
 'use client'
 
-import { useRouter } from 'next/navigation'
+import Link from 'next/link'
+import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { useState } from 'react'
 import Machine from '@/components/ui/Machine'
 import { Pill } from '@/components/ui/StatusPill'
@@ -10,7 +11,11 @@ import QuoteDialog from './QuoteDialog'
 
 export default function FleetCatalog({ items, terms }: { items: CatalogItem[]; terms: Terms }) {
   const router = useRouter()
-  const [category, setCategory] = useState<FleetCategory | null>(null)
+  const pathname = usePathname()
+  // The type lives in the address, so the homepage, an advert or a WhatsApp message can link straight to it.
+  const type = useSearchParams().get('type')
+  const category = type && type in CATEGORIES ? (type as FleetCategory) : null
+  const setCategory = (next: FleetCategory | null) => window.history.replaceState(null, '', next ? `${pathname}?type=${next}` : pathname)
   const [showLeased, setShowLeased] = useState(false)
   const [quoting, setQuoting] = useState<CatalogItem | null>(null)
 
@@ -38,8 +43,8 @@ export default function FleetCatalog({ items, terms }: { items: CatalogItem[]; t
 
       {visible.length === 0 ? (
         <div className="mt-8 bg-fog px-6 py-12 text-center">
-          <p className="title text-xl">{category ? `No ${CATEGORIES[category].toLowerCase()} are free right now` : 'Every machine is out on lease right now'}</p>
-          <p className="mt-2 text-muted">Units return to this page as soon as they are back at the yard and inspected.</p>
+          <p className="title text-xl">{category ? `All our ${CATEGORIES[category].toLowerCase()} are out working right now` : 'All our machines are out working right now'}</p>
+          <p className="mt-2 text-muted">Each one comes back here once it is home and inspected. <Link href="/#talk" className="link font-semibold text-ink">Ask us when one is due</Link></p>
         </div>
       ) : (
         <ul className="mt-8 grid gap-6 sm:grid-cols-2 xl:grid-cols-3">
@@ -47,13 +52,13 @@ export default function FleetCatalog({ items, terms }: { items: CatalogItem[]; t
             const available = item.availability === 'AVAILABLE'
             return (
               <li key={item.id} className="flex flex-col bg-white">
-                <div className="relative flex h-52 items-end justify-center overflow-hidden border-b-4 border-ink bg-paper px-6">
+                <div className="relative flex h-52 items-end justify-center overflow-hidden border-b-4 border-ink bg-fog px-6">
                   {item.imageUrl ? (
                     // Staff can paste a photo address from any host, which next/image would reject.
                     // eslint-disable-next-line @next/next/no-img-element
                     <img src={item.imageUrl} alt={item.name} loading="lazy" className={`absolute inset-0 size-full object-cover ${available ? '' : 'grayscale'}`} />
                   ) : (
-                    <Machine category={item.category} className={`max-h-40 w-full ${available ? 'machine-on-paper' : 'machine-idle'}`} />
+                    <Machine category={item.category} className={`max-h-40 w-full ${available ? 'machine-on-fog' : 'machine-idle'}`} />
                   )}
                   <span className="absolute top-3 left-3">
                     <Pill className={available ? 'border-emerald bg-emerald text-white' : 'border-muted bg-white text-muted'}>{available ? 'Available' : 'Currently leased'}</Pill>

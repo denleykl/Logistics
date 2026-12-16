@@ -43,7 +43,7 @@ router.get('/terms', (_req, res) => {
 router.post('/', submitLimiter, async (req, res) => {
   const { termsVersion, fleetItemId, ...input } = quoteRequestSchema.parse(req.body ?? {})
   if (termsVersion !== CURRENT_TERMS_VERSION) {
-    throw conflict('Our terms have been updated since you opened this page. Reload, read them again and resubmit.', 'TERMS_OUTDATED')
+    throw conflict('We have updated our terms since you opened this page. Please reload, read them again and resend your request.', 'TERMS_OUTDATED')
   }
   const booking = await prisma.$transaction(async (tx) => {
     const item = await tx.fleetItem.findUnique({
@@ -51,7 +51,7 @@ router.post('/', submitLimiter, async (req, res) => {
       include: { bookings: { where: { status: { in: LOCKING_STATUSES } }, select: { id: true }, take: 1 } },
     })
     if (!item || item.isBlacklisted || item.monthlyRateKes <= 0 || item.bookings.length) {
-      throw conflict('That machine has just been taken. Choose another from the catalog.', 'UNIT_UNAVAILABLE')
+      throw conflict('Someone has just reserved that machine. Please choose another, or call us and we will help you find one.', 'UNIT_UNAVAILABLE')
     }
     const created = await tx.booking.create({
       data: {

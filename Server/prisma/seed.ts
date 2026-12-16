@@ -81,28 +81,19 @@ const FLEET: Prisma.FleetItemCreateInput[] = [
 ]
 
 /**
- * Corrects one unit that was saved with its name misspelt, under Cargo trucks, at a pickup's rate.
- * It only touches the record while the misspelt name is still there, so it runs once and never
- * overwrites a later edit. The rate is the middle of the usual range for a 20-tonne excavator.
+ * Removes the test unit KVF 20345. If a booking refers to it, the history is kept and the unit is
+ * hidden instead. Skipped once it has specs, because then someone has made it a real unit.
  */
-const MISFILED_EXCAVATOR = { registrationOrAssetCode: 'KVF 20345', name: 'Ecavator' }
-const EXCAVATOR_FIX = {
-  name: 'Hydraulic Excavator',
-  category: 'HEAVY_EXCAVATION',
-  meterUnit: 'HOURS',
-  monthlyRateKes: 1_250_000,
-  estimatedMobilizationKes: 75_000,
-} as const
-
-async function fixMisfiledExcavator() {
-  const unit = await prisma.fleetItem.findFirst({ where: MISFILED_EXCAVATOR })
-  if (!unit) return
-  const before = Object.fromEntries(Object.keys(EXCAVATOR_FIX).map((key) => [key, unit[key as keyof typeof EXCAVATOR_FIX]]))
-  await prisma.$transaction([
-    prisma.fleetItem.update({ where: { id: unit.id }, data: EXCAVATOR_FIX }),
-    prisma.auditLog.create({ data: { fleetItemId: unit.id, action: 'UNIT_UPDATED', metadata: { source: 'seed', before, after: EXCAVATOR_FIX } } }),
-  ])
-  console.log(`Fleet: corrected ${unit.registrationOrAssetCode} to ${EXCAVATOR_FIX.name}. Check its rate and specs in /staff/fleet.`)
+async function removeTestUnit() {
+  const unit = await prisma.fleetItem.findUnique({ where: { registrationOrAssetCode: 'KVF 20345' }, include: { _count: { select: { bookings: true } } } })
+  if (!unit || Object.keys(unit.specs as object).length > 0) return
+  if (unit._count.bookings === 0) {
+    await prisma.fleetItem.delete({ where: { id: unit.id } })
+    console.log('Fleet: removed the test unit KVF 20345.')
+  } else if (!unit.isBlacklisted) {
+    await prisma.fleetItem.update({ where: { id: unit.id }, data: { isBlacklisted: true, blacklistReason: 'Test unit, kept only for its booking history.', blacklistedAt: new Date() } })
+    console.log('Fleet: KVF 20345 has bookings, so it was taken off the catalog instead of removed.')
+  }
 }
 
 const STAFF = { email: 'denleykl@test.com', name: 'Denley', role: 'ADMIN' } as const
@@ -124,7 +115,7 @@ async function main() {
     await prisma.fleetItem.upsert({ where: { registrationOrAssetCode: item.registrationOrAssetCode }, update: {}, create: item })
   }
   console.log(`Fleet: ${FLEET.length} units present.`)
-  await fixMisfiledExcavator()
+  await removeTestUnit()
   await seedStaff()
 }
 
