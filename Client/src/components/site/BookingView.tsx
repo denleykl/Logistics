@@ -38,7 +38,7 @@ function nextStep(b: FullBooking): ReactNode {
     }
     case 'OVERDUE': {
       const late = b.machines.filter((m) => m.overdue)
-      return <>{late.length === 1 ? <>The lease on the {late[0].name} ended on <strong>{date(late[0].endDate)}</strong> and it has not been returned.</> : <>{late.length} of your machines have passed their end dates and have not been returned.</>} Please call us today so we can extend the lease or quote you for collection.</>
+      return <>{late.length === 1 ? <>The lease on the {late[0].name} ended on <strong>{date(late[0].endDate)}</strong> and it has not been returned.</> : <>{late.length} of your machines have passed their end dates and have not been returned.</>} Please call us today so we can extend the lease or {b.delivery.note ? 'quote you for' : 'arrange'} collection.</>
     }
     case 'COMPLETED':
       return `${one ? 'The machine is' : 'Your machines are all'} back at our yard and everything is closed. Thank you for working with us.`

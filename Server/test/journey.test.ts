@@ -701,7 +701,7 @@ test('the draft agreement stays with staff until it is switched on', async () =>
 })
 
 test('changing the VAT, credit or delivery rules never touches a booking that is already quoted or paid', async () => {
-  const { rules } = await import('../src/settings')
+  const { rules, copy } = await fixSettings()
   const { clientMessage, renderText } = await import('../src/lib/notifications')
   const { withItems } = await import('../src/lib/booking-state-machine')
   const { prisma } = await import('../src/lib/prisma')
@@ -726,6 +726,9 @@ test('changing the VAT, credit or delivery rules never touches a booking that is
   const before = await picture()
   assert.deepEqual([before[1][0].items[0].paidMonths, before[1][0].nextPayment.amountKes], [1, 1_670_400])
   Object.assign(rules, { vatRate: 0.18, deliveryBasis: 'ROUND_TRIP', breakdownCreditDivisor: 26 })
+  // Other types go by low-bed now, and it is called something else.
+  rules.lowBedTypes = ['HEAVY_HAULAGE']
+  copy.delivery.ONE_WAY.lowBedTerm = 'one-way trailer delivery'
   try {
     assert.deepEqual(await picture(), before)
     assert.deepEqual((await detail(quoted.id)).currentRules, { vatRate: 0.18, deliveryBasis: 'ROUND_TRIP', deliveryTerm: 'delivery and collection', breakdownCreditDivisor: 26, maxHireMonths: 36, reminderDays: 7 })
@@ -752,18 +755,20 @@ test('changing the VAT, credit or delivery rules never touches a booking that is
     assert.deepEqual(fixedRules(row), [null, null, null])
     const first = await quote(unpriced.id, 40_000, { applyVat: true })
     assert.deepEqual([...fixedRules(first.body), first.body.totalQuoteAmount], [0.18, 'ROUND_TRIP', 26, 2_596_000])
+    rules.lowBedTypes = ['EARTHMOVING']
+    await quote(unpriced.id, 40_000, { applyVat: true })
     assert.match(await mail(unpriced.id), /Low-bed delivery and collection[\s\S]*VAT \(18%\)/)
     assert.ok(!/Return collection/.test(await mail(unpriced.id)))
-    Object.assign(rules, RULES)
+    await fixSettings()
     assert.deepEqual(fixedRules(await detail(unpriced.id)), [0.18, 'ROUND_TRIP', 26])
     const again = await quote(unpriced.id, 40_000, { applyVat: true })
     assert.deepEqual([...fixedRules(again.body), again.body.totalQuoteAmount], [0.16, 'ONE_WAY', 30, 2_552_000])
     assert.deepEqual(fixedRules((await quote(unpriced.id)).body), [null, 'ONE_WAY', 30], 'no VAT on this quote, so no rate')
     assert.match(await mail(unpriced.id), /One-way low-bed delivery[\s\S]*Return collection/)
     const log = (await detail(unpriced.id)).auditLogs.filter((a: { action: string }) => a.action.startsWith('QUOTE_')).map((a: { metadata: Record<string, unknown> }) => a.metadata.vatRate)
-    assert.deepEqual(log, [null, 0.16, 0.18], 'the history keeps the rules of every quote that went out')
+    assert.deepEqual(log, [null, 0.16, 0.18, 0.18], 'the history keeps the rules of every quote that went out')
   } finally {
-    Object.assign(rules, RULES)
+    await fixSettings()
   }
 })
 
@@ -772,7 +777,9 @@ test('quotes from before delivery was recorded just say "Delivery"', async () =>
   const { withItems } = await import('../src/lib/booking-state-machine')
   const { prisma } = await import('../src/lib/prisma')
   const b = await bookingAt('ACTIVE')
+  // As the migrations leave them.
   await query(`UPDATE "Booking" SET "deliveryBasis" = NULL WHERE id = $1`, [b.id])
+  await query(`UPDATE "BookingItem" SET "deliveryLabel" = 'Delivery' WHERE "bookingId" = $1`, [b.id])
   const full = (await app.call('GET', `/api/quote/${b.ref}`, undefined, { 'x-tracking-key': b.key })).body
   assert.deepEqual([full.machines[0].deliveryLabel, full.delivery], ['Delivery', { term: 'delivery', note: null }])
   const booking = await prisma.booking.findUniqueOrThrow({ where: { id: b.id }, include: withItems })
@@ -827,6 +834,34 @@ test('hire and extension limits come from the rules, and are the same limit', as
   } finally {
     Object.assign(rules, RULES)
   }
+})
+
+test('a machine keeps its own delivery line through swaps, removals and extensions', async () => {
+  const { rules } = await fixSettings()
+  const b = await submit([machine(await addUnit()), machine(await addUnit({ category: 'HEAVY_HAULAGE', meterUnit: 'KM' })), machine(await addUnit())])
+  const lines = async () => (await app.call('GET', `/api/quote/${b.ref}`, undefined, { 'x-tracking-key': b.key })).body.machines.map((m: { deliveryLabel: string }) => m.deliveryLabel)
+  assert.deepEqual(await lines(), ['Delivery', 'Delivery', 'Delivery'], 'nothing is promised before the quote')
+  await quote(b.id)
+  const quoted = ['One-way low-bed delivery', 'One-way delivery', 'One-way low-bed delivery']
+  assert.deepEqual(await lines(), quoted)
+  rules.lowBedTypes = []
+  try {
+    await onItem(b.id, 'swap', { fleetItemId: await addUnit() }, 0)
+    await onItem(b.id, 'remove', {}, 2)
+    await act(b.id, 'approve')
+    await act(b.id, 'payments', bank(1_520_000))
+    await onItem(b.id, 'handover', handover, 0)
+    await onItem(b.id, 'extend', { months: 1, endDate: (await detail(b.id)).items[0].endDate }, 0)
+    await onItem(b.id, 'breakdown', fault(), 0)
+    assert.equal((await onItem(b.id, 'breakdown/replace', replacement(await addUnit()), 0)).status, 200)
+    assert.deepEqual(await lines(), quoted.slice(0, 2))
+    const sent = (await detail(b.id)).auditLogs.find((a: { action: string }) => a.action === 'QUOTE_SENT')
+    assert.deepEqual(sent.metadata.machines.map((m: { deliveryLabel: string }) => m.deliveryLabel), quoted, 'and the history has what was sent')
+    assert.equal((await app.call('GET', '/api/quote/fleet')).body.find((i: { category: string }) => i.category === 'EARTHMOVING').deliveryLabel, 'One-way delivery', 'the catalog follows the rule of today')
+  } finally {
+    await fixSettings()
+  }
+  await assert.rejects(query(`UPDATE "BookingItem" SET "deliveryLabel" = NULL WHERE "bookingId" = $1`, [b.id]), /quoted_with_label/)
 })
 
 test('a demonstration says so wherever it shows how to pay', async () => {

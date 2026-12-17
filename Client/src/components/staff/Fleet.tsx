@@ -2,12 +2,13 @@
 
 import Link from 'next/link'
 import { useCallback, useEffect, useState } from 'react'
+import { useSite } from '@/components/site/SiteProvider'
 import Dash from '@/components/ui/Dash'
 import Dialog, { DialogFooter } from '@/components/ui/Dialog'
 import Field from '@/components/ui/Field'
 import Notice from '@/components/ui/Notice'
 import { Pill } from '@/components/ui/StatusPill'
-import { CATEGORIES, date, kes, meter } from '@/lib/format'
+import { date, kes, meter } from '@/lib/format'
 import { staffSend } from '@/lib/request'
 import type { FleetListItem } from '@/lib/types'
 import FleetForm from './FleetForm'
@@ -44,7 +45,7 @@ function BlacklistDialog({ item, onClose, onDone }: { item: FleetListItem; onClo
         })
       }}>
         <p className="text-muted">Clients will not see it until you clear it. Bookings already quoted on it cannot be approved.</p>
-        <Field label="Reason" error={fieldErrors.reason}><input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="500-hour service due" /></Field>
+        <Field label="Reason" error={fieldErrors.reason}><input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Due for a service" /></Field>
         {formError && <Notice tone="error">{formError}</Notice>}
         <DialogFooter>
           <div className="flex items-center justify-end gap-3">
@@ -58,6 +59,7 @@ function BlacklistDialog({ item, onClose, onDone }: { item: FleetListItem; onClo
 }
 
 export default function Fleet() {
+  const { delivery, labels: { machineTypes } } = useSite()
   const [items, setItems] = useState<FleetListItem[] | null>(null)
   const [now, setNow] = useState(0)
   const [loadError, setLoadError] = useState('')
@@ -113,8 +115,8 @@ export default function Fleet() {
             <tbody>
               {items.map((item) => (
                 <tr key={item.id}>
-                  <td><span className="font-semibold">{item.name}</span><br /><span className="plate mt-1 text-xs">{item.registrationOrAssetCode}</span> <span className="text-sm text-muted">{CATEGORIES[item.category]}</span></td>
-                  <td className="whitespace-nowrap"><span className="font-semibold">{kes(item.monthlyRateKes)}</span><br /><span className="text-sm text-muted">+ one-way delivery from {kes(item.estimatedMobilizationKes)}</span></td>
+                  <td><span className="font-semibold">{item.name}</span><br /><span className="plate mt-1 text-xs">{item.registrationOrAssetCode}</span> <span className="text-sm text-muted">{machineTypes[item.category]}</span></td>
+                  <td className="whitespace-nowrap"><span className="font-semibold">{kes(item.monthlyRateKes)}</span><br /><span className="text-sm text-muted">+ {delivery.term} from {kes(item.estimatedMobilizationKes)}</span></td>
                   <td data-label="Meter" className="whitespace-nowrap">{item.currentMeterReading === null ? <Dash /> : meter(item.currentMeterReading, item.meterUnit)}</td>
                   <td data-label="NTSA inspection" className="whitespace-nowrap"><Expiry value={item.inspectionExpiry} now={now} /></td>
                   <td data-label="Insurance" className="whitespace-nowrap"><Expiry value={item.insuranceExpiry} now={now} /></td>

@@ -1,4 +1,6 @@
-import { STATUS_LABELS } from '@/lib/format'
+'use client'
+
+import { useSite } from '@/components/site/SiteProvider'
 import type { BookingStatus } from '@/lib/types'
 
 /** Solid colours mean a machine is out or someone must act. Washes are in progress. Outlines are closed. */
@@ -19,5 +21,5 @@ export const Pill = ({ className, children }: { className: string; children: Rea
 )
 
 export default function StatusPill({ status }: { status: BookingStatus }) {
-  return <Pill className={STYLES[status]}>{STATUS_LABELS[status]}</Pill>
+  return <Pill className={STYLES[status]}>{useSite().labels.statuses[status]}</Pill>
 }

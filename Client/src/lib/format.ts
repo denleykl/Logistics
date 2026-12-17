@@ -1,4 +1,4 @@
-import type { BookingStatus, BreakdownCategory, FleetCategory, MeterUnit } from './types'
+import type { BreakdownCategory, MeterUnit } from './types'
 
 const number = new Intl.NumberFormat('en-KE', { maximumFractionDigits: 1 })
 const TIME_ZONE = 'Africa/Nairobi'
@@ -41,24 +41,4 @@ export const BREAKDOWNS: Record<BreakdownCategory, string> = {
   ELECTRICAL: 'Electrical',
   OPERATOR_SITE_DAMAGE: 'Operator or site damage',
   ROUTINE_SERVICE: 'Routine service',
-}
-
-export const CATEGORIES: Record<FleetCategory, string> = {
-  LIGHT_COMMERCIAL: 'Pickups',
-  MEDIUM_CARGO: 'Cargo trucks',
-  HEAVY_HAULAGE: 'Tippers',
-  EARTHMOVING: 'Backhoe loaders',
-  HEAVY_EXCAVATION: 'Excavators',
-}
-
-export const STATUS_LABELS: Record<BookingStatus, string> = {
-  PENDING_REVIEW: 'Pending review',
-  QUOTED: 'Quoted',
-  APPROVED: 'Approved',
-  PAID: 'Paid',
-  ACTIVE: 'Active',
-  OVERDUE: 'Overdue',
-  COMPLETED: 'Completed',
-  REJECTED: 'Rejected',
-  CANCELLED: 'Cancelled',
 }

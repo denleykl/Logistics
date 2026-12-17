@@ -15,7 +15,7 @@ export const rules = {
   vatRate: 0.16,
   /**
    * ONE_WAY: the delivery price covers the trip to site, and collection is quoted separately. ROUND_TRIP: it covers both.
-   * Keep ONE_WAY for now. The homepage and the fleet page say "one-way" in their own text, which does not follow this yet.
+   * The website, quotes, emails and PDFs all follow this. The words are in copy.ts. Your agreement has to say the same.
    */
   deliveryBasis: 'ONE_WAY',
   /** A lost day is credited at the monthly rate divided by this. */
@@ -41,7 +41,7 @@ export const rules = {
 
   /** For machines with an hour meter. */
   serviceIntervalHours: 250,
-  /** Types too heavy to drive to site. Their delivery is described as low-bed. */
+  /** Types too heavy to drive to site. New quotes describe their delivery as low-bed. */
   lowBedTypes: ['EARTHMOVING', 'HEAVY_EXCAVATION'],
   /** Usual monthly rates in KES. Staff are warned when they type one far outside this, to catch a missing zero. Never shown to clients. */
   usualMonthlyRates: {

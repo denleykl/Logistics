@@ -1,6 +1,10 @@
 import { z } from 'zod'
+import { brand as writtenBrand } from '../content/brand'
 import { business as writtenBusiness } from '../content/business'
+import { copy as writtenCopy } from '../content/copy'
 import { rules as writtenRules } from '../content/rules'
+import { contrastProblems } from './lib/contrast'
+import { fillCopy, unknownWords } from './lib/fill-copy'
 import { normalizeKenyanPhone } from './lib/phone'
 
 /**
@@ -28,6 +32,8 @@ const businessSchema = z.object({
   whatsapp: optional((v) => normalizeKenyanPhone(v) !== null, "Use a Kenyan mobile number like '0712 345 678', or '' to leave it out."),
   email: optional((v) => z.email().safeParse(v).success, "This is not an email address. Use '' to leave it out."),
   yard: z.string().trim(), hours: z.string().trim(),
+  town: z.string().trim().min(1, 'The website needs this, as in "Based in Syokimau".'),
+  region: z.string().trim().min(1, 'The website needs this, as in "truck hire in Nairobi".'),
   mapUrl: link, heroPhoto: link,
   referencePrefix: z.string().regex(/^[A-Z]{2,5}$/, 'Use 2 to 5 capital letters.'),
   payments: paymentsSchema,
@@ -50,6 +56,40 @@ const rulesSchema = z.object({
   mpesaLimitsKes: z.object({ perPayment: whole(1, 100_000_000), perDay: whole(1, 100_000_000) }).strict(),
 }).strict().refine((r) => r.maxHireMonths >= r.minHireMonths, { path: ['maxHireMonths'], message: 'This must not be shorter than minHireMonths.' })
 
+const text = z.string().trim().min(1, 'This needs some text.')
+/** One sentence, or one for each kind of delivery. */
+const line = z.union([text, z.object({ ONE_WAY: text, ROUND_TRIP: text }).strict()], { error: 'This needs some text, or a { ONE_WAY, ROUND_TRIP } pair.' })
+const entries = z.array(z.object({ title: line, text: line }).strict()).min(1, 'Keep at least one.')
+const deliveryWords = z.object({ term: text, lowBedTerm: text, note: z.string().trim() }).strict()
+const copySchema = z.object({
+  delivery: z.object({ ONE_WAY: deliveryWords, ROUND_TRIP: deliveryWords }).strict(),
+  labels: z.object({
+    machineTypes: z.record(type, text),
+    statuses: z.record(z.enum(['PENDING_REVIEW', 'QUOTED', 'APPROVED', 'PAID', 'ACTIVE', 'OVERDUE', 'COMPLETED', 'REJECTED', 'CANCELLED']), text),
+    progress: z.array(text).length(6, 'A booking has exactly 6 steps.'),
+  }).strict(),
+  whatsappGreeting: line, tagline: line,
+  home: z.object({
+    searchTitle: line, searchDescription: line, headline: line, introduction: z.array(line).min(1, 'Keep at least one.'), photoDescription: line, ratesNote: line,
+    reasonsTitle: line, reasons: entries, stepsTitle: line, steps: entries,
+    costsTitle: line, costs: z.array(z.object({ title: line, items: entries }).strict()).min(1, 'Keep at least one.'), shortestHire: line,
+    callbackTitle: line, callbackText: line,
+  }).strict(),
+  fleet: z.object({ searchTitle: line, searchDescription: line, title: line, introduction: line, ratesNote: line }).strict(),
+}).strict()
+
+const colour = z.string().regex(/^#[0-9a-f]{6}$/i, 'Write the colour as #rrggbb, like #ffb000.')
+const brandSchema = z.object({
+  colours: z.object({
+    accent: colour, accentPress: colour, accentText: colour, accentInk: colour, accentWash: colour,
+    ink: colour, charcoal: colour, muted: colour, faint: colour, line: colour, fog: colour, paper: colour,
+    good: colour, goodWash: colour, bad: colour, badWash: colour,
+  }).strict(),
+  mark: z.object({ size: z.number().positive(), path: z.string().regex(/^[Mm][\d\s,.a-zA-Z+-]+$/, 'Use the d="..." part of an SVG path.') }).strict(),
+}).strict()
+
+export type Copy = z.infer<typeof copySchema>
+export type Brand = z.infer<typeof brandSchema>
 export type Business = z.infer<typeof businessSchema>
 export type Rules = z.infer<typeof rulesSchema>
 export type PaymentDetails = z.infer<typeof paymentsSchema>
@@ -108,12 +148,31 @@ export function readSettings(rawBusiness: unknown, rawRules: unknown, env: NodeJ
   return { business, rules: r.data, problems }
 }
 
+/** The text and the look. `warnings` are for a person to judge; `problems` stop the server. Exported for tests. */
+export function readPresentation(rawCopy: unknown, rawBrand: unknown): { copy: Copy; brand: Brand; problems: string[]; warnings: string[] } {
+  const c = copySchema.safeParse(rawCopy)
+  const b = brandSchema.safeParse(rawBrand)
+  return {
+    copy: c.data ?? (rawCopy as Copy), brand: b.data ?? (rawBrand as Brand),
+    problems: [
+      ...problemsIn(c.error).map((p) => `content/copy.ts, ${p}`),
+      ...(c.data ? unknownWords(c.data).map((word) => `content/copy.ts: {${word}} is not one of the words that can be filled in. They are listed at the top of the file.`) : []),
+      ...problemsIn(b.error).map((p) => `content/brand.ts, ${p}`),
+    ],
+    warnings: b.data ? contrastProblems(b.data.colours) : [],
+  }
+}
+
 const settings = readSettings(writtenBusiness, writtenRules, process.env)
-if (settings.problems.length) {
-  console.error(`\nThe server cannot start. Fix these in Server/:\n${settings.problems.map((p) => `  - ${p}`).join('\n')}\n`)
+const presentation = readPresentation(writtenCopy, writtenBrand)
+const problems = [...settings.problems, ...presentation.problems]
+if (problems.length) {
+  console.error(`\nThe server cannot start. Fix these in Server/:\n${problems.map((p) => `  - ${p}`).join('\n')}\n`)
   process.exit(1)
 }
+for (const warning of presentation.warnings) console.warn(`[brand] ${warning}`)
 export const { business, rules } = settings
+export const { copy, brand } = presentation
 
 export const DEMO_NOTE = 'This is a demonstration. The contact and payment details are not real, so please do not call or send money.'
 
@@ -121,7 +180,9 @@ export const DEMO_NOTE = 'This is a demonstration. The contact and payment detai
 export function publicSite() {
   const { demo, name, phone, whatsapp, email, yard, hours, mapUrl, heroPhoto, referencePrefix } = business
   const mobile = whatsapp && normalizeKenyanPhone(whatsapp)!.slice(1)
-  const hello = encodeURIComponent('Hello, I would like to ask about hiring a machine.')
+  const { delivery, labels, whatsappGreeting, ...pages } = fillCopy(copy, business, rules)
+  const hello = encodeURIComponent(whatsappGreeting)
+  const { term, note } = delivery[rules.deliveryBasis]
   return {
     business: {
       name, phone, email, yard, hours, mapUrl, heroPhoto,
@@ -132,5 +193,10 @@ export function publicSite() {
       exampleReference: `${referencePrefix}-2026-0418`,
     },
     rules: { minHireMonths: rules.minHireMonths, maxHireMonths: rules.maxHireMonths },
+    /** For machines not quoted yet. A booking brings its own words. */
+    delivery: { term, note: note || null },
+    copy: pages,
+    labels,
+    brand,
   }
 }

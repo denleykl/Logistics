@@ -51,17 +51,30 @@ export const resetDatabase = () => query('DROP SCHEMA IF EXISTS legacy_freight C
 export const RULES = {
   liveAgreement: 'DL-2026.2', vatRate: 0.16, deliveryBasis: 'ONE_WAY' as const, breakdownCreditDivisor: 30,
   minHireMonths: 1, maxHireMonths: 36, maxMachinesPerRequest: 10, startWithinMonths: 12, holdHours: 48, reminderDays: 7,
-  serviceIntervalHours: 250, lowBedTypes: ['EARTHMOVING' as const, 'HEAVY_EXCAVATION' as const], mpesaLimitsKes: { perPayment: 250_000, perDay: 500_000 },
+  serviceIntervalHours: 250, lowBedTypes: ['EARTHMOVING', 'HEAVY_EXCAVATION'] as ('EARTHMOVING' | 'HEAVY_EXCAVATION' | 'HEAVY_HAULAGE')[], mpesaLimitsKes: { perPayment: 250_000, perDay: 500_000 },
 }
 export const BUSINESS = {
-  demo: false, name: 'Test Plant Hire', phone: '0722 111 222', whatsapp: '0722 111 222', email: 'hire@test.co.ke', yard: 'Syokimau', hours: '', mapUrl: '', heroPhoto: '', referencePrefix: 'LGS',
+  demo: false, name: 'Test Plant Hire', phone: '0722 111 222', whatsapp: '0722 111 222', email: 'hire@test.co.ke', yard: 'Syokimau', town: 'Syokimau', region: 'Nairobi', hours: '', mapUrl: '', heroPhoto: '', referencePrefix: 'LGS',
   payments: { paybill: '222222', bankName: 'Test Bank', bankBranch: '', bankAccountName: '', bankAccountNumber: '1234567890', bankSwift: '' },
+}
+
+export const COPY = {
+  delivery: {
+    ONE_WAY: { term: 'one-way delivery', lowBedTerm: 'one-way low-bed delivery', note: 'Return collection at the end of the hire is quoted separately.' },
+    ROUND_TRIP: { term: 'delivery and collection', lowBedTerm: 'low-bed delivery and collection', note: '' },
+  },
+  labels: {
+    machineTypes: { LIGHT_COMMERCIAL: 'Pickups', MEDIUM_CARGO: 'Cargo trucks', HEAVY_HAULAGE: 'Tippers', EARTHMOVING: 'Backhoe loaders', HEAVY_EXCAVATION: 'Excavators' },
+    statuses: { PENDING_REVIEW: 'Pending review', QUOTED: 'Quoted', APPROVED: 'Approved', PAID: 'Paid', ACTIVE: 'Active', OVERDUE: 'Overdue', COMPLETED: 'Completed', REJECTED: 'Rejected', CANCELLED: 'Cancelled' },
+    progress: ['Requested', 'Quoted', 'Reserved', 'Paid', 'On site', 'Returned'],
+  },
 }
 
 /** Puts the test values in place. Returns the live objects, for tests that change one. */
 export async function fixSettings() {
-  const { rules, business } = await import('../src/settings')
-  return { rules: Object.assign(rules, RULES), business: Object.assign(business, BUSINESS) }
+  const { rules, business, copy } = await import('../src/settings')
+  // Copied, so that a test may change a word without changing it for the next one.
+  return { rules: Object.assign(rules, structuredClone(RULES)), business: Object.assign(business, structuredClone(BUSINESS)), copy: Object.assign(copy, structuredClone(COPY)) }
 }
 
 export async function startApp() {

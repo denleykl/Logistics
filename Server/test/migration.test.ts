@@ -95,7 +95,7 @@ test('bookings already accepted get their agreement stored word for word, and th
       VALUES ($1, $1, $2::"BookingStatus", 'K', 'K Ltd', 'k@x.co', 'Ruiru', $3, $4, 1160000, true, now(), $5, now())`, [`b${n}`, status, n === 1 || n === 2, n === 1 || n === 2 ? 160_000 : null, versions[n]])
   }
   const before = await query('SELECT * FROM "Booking" ORDER BY id')
-  await migrate(6)
+  await migrate(6, 7)
 
   const rows = await query<Record<string, unknown>>('SELECT * FROM "Booking" ORDER BY id')
   assert.deepEqual(rows.map((r) => [r.vatRate, r.deliveryBasis, r.breakdownCreditDivisor]), [[null, null, null], [0.16, null, 30], [0.16, null, 30], [null, null, 30], [null, null, 30]])
@@ -111,6 +111,26 @@ test('bookings already accepted get their agreement stored word for word, and th
   await query(`UPDATE "Booking" SET "staffNotes" = 'still works' WHERE id = 'b4'`)
   await assert.rejects(query(`UPDATE "Booking" SET "vatRate" = NULL WHERE id = 'b1'`), /vat_rate_recorded/)
   await assert.rejects(query(`UPDATE "Booking" SET "breakdownCreditDivisor" = NULL WHERE id = 'b2'`), /credit_rule_recorded/)
+})
+
+test('machines already quoted keep the delivery line they show today, and their totals', async () => {
+  await resetDatabase()
+  await migrate(0, 7)
+  await query(`INSERT INTO "AgreementVersion" VALUES ('DL-T', 'today', '[]', '[]', 'x')`)
+  const cases = [['ONE_WAY', 'EARTHMOVING', 40_000], ['ONE_WAY', 'HEAVY_HAULAGE', 0], ['ROUND_TRIP', 'HEAVY_EXCAVATION', 75_000], ['ROUND_TRIP', 'LIGHT_COMMERCIAL', 5_000], [null, 'EARTHMOVING', 40_000], [null, 'EARTHMOVING', null]] as const
+  for (const [n, [basis, category, fee]] of cases.entries()) {
+    await query(`INSERT INTO "FleetItem" (id, name, category, "registrationOrAssetCode", "monthlyRateKes", "updatedAt") VALUES ($1, 'M', $2::"FleetCategory", $1, 330000, now())`, [`u${n}`, category])
+    await query(`INSERT INTO "Booking" (id, "referenceCode", status, "clientName", "companyName", "clientEmail", "siteLocation", "totalQuoteAmount", "amountPaid", "deliveryBasis", "breakdownCreditDivisor", "termsVersion", "updatedAt")
+      VALUES ($1, $1, $2::"BookingStatus", 'K', 'K Ltd', 'k@x.co', 'Ruiru', $3, 1000, $4::"DeliveryBasis", 30, 'DL-T', now())`, [`b${n}`, fee === null ? 'PENDING_REVIEW' : 'ACTIVE', fee === null ? null : 990_000 + fee, basis])
+    await query(`INSERT INTO "BookingItem" (id, "bookingId", "fleetItemId", "durationMonths", "monthlyRateSnapshot", "mobilizationFee", "updatedAt") VALUES ($1, $2, $3, 3, 330000, $4, now())`, [`i${n}`, `b${n}`, `u${n}`, fee])
+  }
+  const all = () => Promise.all([query('SELECT * FROM "Booking" ORDER BY id'), query<Record<string, unknown>>('SELECT * FROM "BookingItem" ORDER BY id')])
+  const [bookings, items] = await all()
+  await migrate(7)
+  const [bookingsAfter, itemsAfter] = await all()
+  assert.deepEqual(itemsAfter.map((i) => i.deliveryLabel), ['One-way low-bed delivery', 'One-way delivery', 'Low-bed delivery and collection', 'Delivery and collection', 'Delivery', null])
+  assert.deepEqual(bookingsAfter, bookings)
+  assert.deepEqual(itemsAfter.map(({ deliveryLabel, ...rest }) => rest), items, 'nothing else changed')
 })
 
 test('a new database gets no legacy schema', async () => {

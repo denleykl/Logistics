@@ -193,6 +193,9 @@ model BookingItem {
 
   monthlyRateSnapshot Int
   mobilizationFee     Int? // null until quoted
+  /// How that fee reads on the quote: "One-way low-bed delivery". Saved when the official quote is sent, like
+  /// the rules on Booking, so renaming it or changing which types go by low-bed never reaches this quote.
+  deliveryLabel       String?
 
   activatedAt       DateTime? // handed over on site
   startMeterReading Float?

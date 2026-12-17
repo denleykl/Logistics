@@ -4,11 +4,12 @@ import FleetCatalog from '@/components/site/FleetCatalog'
 import Notice from '@/components/ui/Notice'
 import SectionLink from '@/components/site/SectionLink'
 import { readApi, readFleet } from '@/lib/api-server'
+import { readSite } from '@/lib/site'
 import type { Site, Terms } from '@/lib/types'
 
-export const metadata: Metadata = {
-  title: 'Our fleet: backhoes, excavators, tippers, trucks and pickups',
-  description: 'Pickups, trucks, tippers, backhoe loaders and excavators for monthly hire in Nairobi, with monthly rates in KES.',
+export async function generateMetadata(): Promise<Metadata> {
+  const site = await readSite()
+  return site ? { title: site.copy.fleet.searchTitle, description: site.copy.fleet.searchDescription } : {}
 }
 
 async function LiveCatalog() {
@@ -16,15 +17,18 @@ async function LiveCatalog() {
   if (!fleet.data || !terms.data || !site.data) {
     return <Notice tone="warning">We cannot show the live fleet just now. Please refresh in a few minutes, or <SectionLink section="callback" className="link font-semibold">ask us for a callback</SectionLink> and we will tell you what is free.</Notice>
   }
-  return <FleetCatalog items={fleet.data} terms={terms.data} limits={site.data.rules} />
+  return <FleetCatalog items={fleet.data} terms={terms.data} site={site.data} />
 }
 
-export default function FleetPage() {
+export default async function FleetPage() {
+  const site = await readSite()
+  if (!site) return null
+  const text = site.copy.fleet
   return (
     <div className="mx-auto max-w-7xl px-4 py-12 sm:px-8 sm:py-16">
-      <h1 className="display text-4xl sm:text-5xl">Machines for monthly hire</h1>
-      <p className="mt-4 max-w-[62ch] text-lg text-muted">Dispatch confirms availability with your quote. Need more than one machine? Add each one to your list, then send a single request for all of them.</p>
-      <p className="mt-2 mb-8 text-muted">Rates are per month, before VAT and one-way delivery.</p>
+      <h1 className="display text-4xl sm:text-5xl">{text.title}</h1>
+      <p className="mt-4 max-w-[62ch] text-lg text-muted">{text.introduction}</p>
+      <p className="mt-2 mb-8 text-muted">{text.ratesNote}</p>
       <Suspense fallback={<p className="py-20 text-muted" role="status">Loading the fleet…</p>}><LiveCatalog /></Suspense>
       <p className="mt-12 border-t border-line pt-6 text-lg">Not sure which one suits the work? <SectionLink section="callback" className="link font-semibold">Ask us for a callback</SectionLink></p>
     </div>

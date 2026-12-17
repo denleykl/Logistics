@@ -7,7 +7,7 @@
  *   3. Restart the server. It checks this file and says what is wrong, if anything.
  *
  * Leave a value as '' if you do not have it. Whatever depends on it then disappears: no WhatsApp number
- * means no WhatsApp button anywhere.
+ * means no WhatsApp button anywhere. Only the name, town and region are needed.
  */
 export const business = {
   /**
@@ -22,6 +22,8 @@ export const business = {
   whatsapp: '0700 000 000', // A mobile number. It can be the same one.
   email: 'hire@example.com',
   yard: 'Syokimau, Mombasa Road, Nairobi',
+  town: 'Syokimau', // where your yard is, as in "Based in Syokimau." Needed.
+  region: 'Nairobi', // where you work, as in "truck hire in Nairobi". Needed.
   hours: 'Monday to Saturday, 7am to 6pm',
   mapUrl: '', // Google Maps > your yard > Share > Copy link
   heroPhoto: '', // https:// address of a photo of your own machines, at least 1200 px wide

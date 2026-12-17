@@ -2,9 +2,10 @@ import {
   Prisma, type Booking, type BookingItem, type BookingItemStatus, type BookingStatus, type BreakdownCategory, type BreakdownLog, type FleetItem,
   type PaymentMethod, type SwappedUnit,
 } from '@prisma/client'
-import { rules } from '../settings'
+import { copy, rules } from '../settings'
 import { paidThrough } from './billing'
 import { addDays, addMonths, DAY_MS, daysBetween, formatDate, nairobiDay } from './dates'
+import { deliveryLabel } from './delivery'
 import { badRequest, conflict, notFound } from './errors'
 import { calculateQuote, dailyCredit, formatKes, liveItems, upfrontDue, type Line } from './pricing'
 import { prisma } from './prisma'
@@ -46,7 +47,7 @@ const itemDetails = {
 } satisfies Prisma.BookingItemInclude
 export const withItems = { items: { include: itemDetails, orderBy: [{ position: 'asc' }, { id: 'asc' }] } } satisfies Prisma.BookingInclude
 
-const label = (status: BookingStatus | BookingItemStatus) => status.toLowerCase().replace('_', ' ')
+const label = (status: BookingStatus | BookingItemStatus) => ((copy.labels.statuses as Partial<Record<string, string>>)[status] ?? status.replace('_', ' ')).toLowerCase()
 export const unitLabel = (unit: Pick<FleetItem, 'name' | 'registrationOrAssetCode'>) => `${unit.name} (${unit.registrationOrAssetCode})`
 const unitsOf = (items: ItemWithUnit[]) => items.map((i) => unitLabel(i.fleetItem))
 
@@ -206,9 +207,9 @@ export function sendQuote(
     }
     const lines = items.map((item) => {
       const price = priced.get(item.id)!
-      return { ...item, mobilizationFee: price.mobilizationFee, monthlyRateSnapshot: price.monthlyRate ?? item.monthlyRateSnapshot }
+      return { ...item, mobilizationFee: price.mobilizationFee, monthlyRateSnapshot: price.monthlyRate ?? item.monthlyRateSnapshot, deliveryLabel: deliveryLabel(rules.deliveryBasis, item.fleetItem.category) }
     })
-    for (const { id, mobilizationFee, monthlyRateSnapshot } of lines) await tx.bookingItem.update({ where: { id }, data: { mobilizationFee, monthlyRateSnapshot } })
+    for (const { id, mobilizationFee, monthlyRateSnapshot, deliveryLabel } of lines) await tx.bookingItem.update({ where: { id }, data: { mobilizationFee, monthlyRateSnapshot, deliveryLabel } })
     const { deliveryBasis, breakdownCreditDivisor } = rules
     const vatRate = input.applyVat ? rules.vatRate : null
     const quote = calculateQuote(lines, vatRate)
@@ -217,7 +218,7 @@ export function sendQuote(
       staffUserId,
       data: { vatEnabled: input.applyVat, vatRate, deliveryBasis, breakdownCreditDivisor, vatAmount: quote.vatAmount, totalQuoteAmount: quote.total, quotedAt: new Date() },
       metadata: {
-        machines: lines.map((l) => ({ unit: unitLabel(l.fleetItem), monthlyRate: l.monthlyRateSnapshot, months: l.durationMonths, mobilizationFee: l.mobilizationFee })),
+        machines: lines.map((l) => ({ unit: unitLabel(l.fleetItem), monthlyRate: l.monthlyRateSnapshot, months: l.durationMonths, mobilizationFee: l.mobilizationFee, deliveryLabel: l.deliveryLabel })),
         vatAmount: quote.vatAmount,
         total: quote.total,
         vatRate, deliveryBasis, breakdownCreditDivisor,

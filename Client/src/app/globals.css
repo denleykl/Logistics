@@ -4,6 +4,9 @@
  * Design tokens. Every colour, font and radius in the app comes from here, as Tailwind classes
  * (bg-ink, text-muted, border-line). Components do not use raw hex values or inline styles.
  *
+ * The colours themselves are in Server/content/brand.ts, and app/layout.tsx puts them on the page as
+ * --brand-... The class names say amber, emerald and red whatever colours a company picks.
+ *
  * One light theme for the whole product, with charcoal bands on the public site. The operating
  * system's dark mode is deliberately ignored, so contrast is the same for everyone.
  */
@@ -11,29 +14,29 @@
   --color-*: initial;
   --color-white: #ffffff;
 
-  --color-ink: #171d23; /* text, primary buttons, public header */
-  --color-charcoal: #252e37; /* panels on ink */
-  --color-muted: #55616d; /* secondary text, 6:1 on white */
-  --color-faint: #a9b4be; /* secondary text on ink, inactive drawings */
-  --color-line: #d3dae0;
-  --color-fog: #e8ecef;
-  --color-paper: #f4f6f7; /* page background */
+  --color-ink: var(--brand-ink); /* text, primary buttons, public header */
+  --color-charcoal: var(--brand-charcoal); /* panels on ink */
+  --color-muted: var(--brand-muted); /* secondary text, 6:1 on white */
+  --color-faint: var(--brand-faint); /* secondary text on ink, inactive drawings */
+  --color-line: var(--brand-line);
+  --color-fog: var(--brand-fog);
+  --color-paper: var(--brand-paper); /* page background */
 
-  --color-amber: #ffb000; /* safety amber: the one accent */
-  --color-amber-press: #e69c00;
-  --color-amber-text: #7d5200; /* amber as text on light */
-  --color-amber-ink: #4a3300; /* quiet text on amber, 6:1 */
-  --color-amber-wash: #fff1cc;
-  --color-emerald: #0a7a50;
-  --color-emerald-wash: #d9f2e6;
-  --color-red: #b3231a;
-  --color-red-wash: #fbe3e0;
+  --color-amber: var(--brand-accent); /* safety amber: the one accent */
+  --color-amber-press: var(--brand-accentPress);
+  --color-amber-text: var(--brand-accentText); /* amber as text on light */
+  --color-amber-ink: var(--brand-accentInk); /* quiet text on amber, 6:1 */
+  --color-amber-wash: var(--brand-accentWash);
+  --color-emerald: var(--brand-good);
+  --color-emerald-wash: var(--brand-goodWash);
+  --color-red: var(--brand-bad);
+  --color-red-wash: var(--brand-badWash);
 
   --font-sans: 'Archivo Variable', 'Helvetica Neue', Arial, sans-serif;
   --radius-*: initial;
   --radius-control: 4px;
   --shadow-*: initial;
-  --shadow-panel: 0 18px 50px rgb(23 29 35 / 0.28);
+  --shadow-panel: 0 18px 50px color-mix(in srgb, var(--color-ink) 28%, transparent);
 }
 
 @layer base {
@@ -328,7 +331,7 @@
       flex-direction: column;
     }
     &::backdrop {
-      background: rgb(23 29 35 / 0.6);
+      background: color-mix(in srgb, var(--color-ink) 60%, transparent);
     }
   }
   .sheet {
@@ -439,7 +442,7 @@ body:has(form:focus-within) .quick-bar {
 @page draft {
   @bottom-center {
     content: 'DRAFT for advocate review. Not in force.';
-    color: #b3231a;
+    color: var(--color-red);
     font: 700 9pt Arial, sans-serif;
   }
 }

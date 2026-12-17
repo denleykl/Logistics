@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import Field from '@/components/ui/Field'
 import Notice from '@/components/ui/Notice'
 import { send, type RequestError } from '@/lib/request'
-import { useBusiness } from './BusinessProvider'
+import { useBusiness } from './SiteProvider'
 
 export default function CallbackForm() {
   const { hours } = useBusiness()

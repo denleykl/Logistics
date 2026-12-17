@@ -1,10 +1,11 @@
 'use client'
 
 import { useEffect, useState, type ReactNode } from 'react'
+import { useSite } from '@/components/site/SiteProvider'
 import Dialog, { DialogFooter } from '@/components/ui/Dialog'
 import Field from '@/components/ui/Field'
 import Notice from '@/components/ui/Notice'
-import { CATEGORIES, isoDay, kes } from '@/lib/format'
+import { capitalise, isoDay, kes } from '@/lib/format'
 import { staffSend } from '@/lib/request'
 import type { FleetCategory, FleetListItem } from '@/lib/types'
 import { parseNumber, useAction } from './useAction'
@@ -32,6 +33,7 @@ const Group = ({ title, children }: { title: string; children: ReactNode }) => (
 
 export default function FleetForm({ item, onClose, onDone }: { item: FleetListItem | null; onClose: () => void; onDone: () => Promise<void> }) {
   const { busy, run, formRef, fieldErrors, formError } = useAction()
+  const { delivery, labels: { machineTypes } } = useSite()
   const [form, setForm] = useState({
     name: item?.name ?? '',
     category: item?.category ?? 'EARTHMOVING',
@@ -68,7 +70,7 @@ export default function FleetForm({ item, onClose, onDone }: { item: FleetListIt
   const typical = usual?.[form.category]
   const rate = parseNumber(form.monthlyRateKes)
   const unusual = typical !== undefined && rate > 0 && (rate < typical[0] * 0.7 || rate > typical[1] * 1.3)
-  const rateHint = typical && `${CATEGORIES[form.category]} usually go for ${kes(typical[0])} to ${kes(typical[1])}`
+  const rateHint = typical && `${machineTypes[form.category]} usually go for ${kes(typical[0])} to ${kes(typical[1])}`
 
   return (
     <Dialog variant="drawer" title={item ? `Edit ${item.name}` : 'Add a unit'} description={item?.lockedBy ? `Held by ${item.lockedBy.referenceCode}. Rate changes apply to new requests only.` : undefined} onClose={onClose}>
@@ -78,13 +80,13 @@ export default function FleetForm({ item, onClose, onDone }: { item: FleetListIt
       }}>
         <Group title="Machine">
           <Field label="Name" error={fieldErrors.name} className="sm:col-span-2"><input placeholder="JCB 3CX Backhoe Loader" {...set('name')} /></Field>
-          <Field label="Type" error={fieldErrors.category}><select {...set('category')}>{Object.entries(CATEGORIES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></Field>
+          <Field label="Type" error={fieldErrors.category}><select {...set('category')}>{Object.entries(machineTypes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></Field>
           <Field label="Number plate or asset code" error={fieldErrors.registrationOrAssetCode}><input autoComplete="off" className="uppercase" placeholder="KHMA 318C" {...set('registrationOrAssetCode')} /></Field>
         </Group>
 
         <Group title="Pricing">
           <Field label="Monthly rate (KES)" hint={unusual ? undefined : rateHint} error={fieldErrors.monthlyRateKes}><input inputMode="numeric" className="tabular" {...set('monthlyRateKes')} /></Field>
-          <Field label="One-way delivery from (KES)" hint="Lowest usual mobilization fee, one way" error={fieldErrors.estimatedMobilizationKes}><input inputMode="numeric" className="tabular" {...set('estimatedMobilizationKes')} /></Field>
+          <Field label={`${capitalise(delivery.term)} from (KES)`} hint="Lowest usual mobilization fee" error={fieldErrors.estimatedMobilizationKes}><input inputMode="numeric" className="tabular" {...set('estimatedMobilizationKes')} /></Field>
           {unusual && <Notice tone="warning" className="sm:col-span-2">{rateHint}. Check the type and the rate before you save.</Notice>}
         </Group>
 

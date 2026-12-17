@@ -1,13 +1,13 @@
 'use client'
 
-import { useBusiness } from './BusinessProvider'
+import { useSite } from './SiteProvider'
 
-/** The mark is an excavator bucket's cutting edge. */
+/** The company's mark and name. The mark is in Server/content/brand.ts. */
 export default function Wordmark() {
-  const { name } = useBusiness()
+  const { business: { name }, brand: { mark } } = useSite()
   return (
     <span className="flex min-w-0 items-center gap-2.5">
-      <svg viewBox="0 0 28 28" className="size-7 flex-none fill-amber" aria-hidden="true"><path d="M2 2h24v15l-3 9-3-7-3 7-3-7-3 7-3-7-3 7-3-9z" /></svg>
+      <svg viewBox={`0 0 ${mark.size} ${mark.size}`} className="size-7 flex-none fill-amber" aria-hidden="true"><path d={mark.path} /></svg>
       <span className={`title leading-tight text-balance ${name.length > 14 ? 'text-sm lg:text-lg' : 'text-lg'}`}>{name}</span>
     </span>
   )

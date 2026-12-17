@@ -130,9 +130,34 @@ export interface Business {
   demoNote: string | null
   exampleReference: string
 }
+interface Entry {
+  title: string
+  text: string
+}
+/** From Server/content/copy.ts, with every {word} filled in. */
+interface Copy {
+  tagline: string
+  home: {
+    searchTitle: string; searchDescription: string; headline: string; introduction: string[]; photoDescription: string; ratesNote: string
+    reasonsTitle: string; reasons: Entry[]; stepsTitle: string; steps: Entry[]
+    costsTitle: string; costs: { title: string; items: Entry[] }[]; shortestHire: string
+    callbackTitle: string; callbackText: string
+  }
+  fleet: { searchTitle: string; searchDescription: string; title: string; introduction: string; ratesNote: string }
+}
+/** From Server/content/brand.ts. */
+interface Brand {
+  colours: Record<'accent' | 'accentPress' | 'accentText' | 'accentInk' | 'accentWash' | 'ink' | 'charcoal' | 'muted' | 'faint' | 'line' | 'fog' | 'paper' | 'good' | 'goodWash' | 'bad' | 'badWash', string>
+  mark: { size: number; path: string }
+}
 export interface Site {
   business: Business
   rules: { minHireMonths: number; maxHireMonths: number }
+  /** What delivery covers on a new quote, and what it does not. A booking brings its own. */
+  delivery: { term: string; note: string | null }
+  copy: Copy
+  labels: { machineTypes: Record<FleetCategory, string>; statuses: Record<BookingStatus, string>; progress: string[] }
+  brand: Brand
 }
 
 // --- Staff ------------------------------------------------------------------

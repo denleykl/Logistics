@@ -3,7 +3,7 @@ import { rateLimit } from 'express-rate-limit'
 import { acceptedAgreement, liveAgreement } from '../lib/agreements'
 import { nextPayment, paidThrough } from '../lib/billing'
 import { isLate, loadBooking, LOCKING_ITEM_STATUSES, PAYABLE_STATUSES, withItems } from '../lib/booking-state-machine'
-import { deliveryOf } from '../lib/delivery'
+import { deliveryLabel, deliveryOf, quotedLabel } from '../lib/delivery'
 import { conflict, HttpError, notFound } from '../lib/errors'
 import { inBackground, notifyClient, notifyStaff } from '../lib/notifications'
 import { normalizeKenyanPhone } from '../lib/phone'
@@ -35,8 +35,7 @@ router.get('/fleet', async (_req, res) => {
     },
     orderBy: [{ category: 'asc' }, { monthlyRateKes: 'asc' }],
   })
-  const delivery = deliveryOf(rules)
-  res.set('Cache-Control', 'no-store').json(items.map(({ bookingItems, ...item }) => ({ ...item, deliveryLabel: delivery.label(item.category), availability: bookingItems.length ? 'LEASED' : 'AVAILABLE' })))
+  res.set('Cache-Control', 'no-store').json(items.map(({ bookingItems, ...item }) => ({ ...item, deliveryLabel: deliveryLabel(rules.deliveryBasis, item.category), availability: bookingItems.length ? 'LEASED' : 'AVAILABLE' })))
 })
 
 router.get('/terms', async (_req, res) => {
@@ -129,7 +128,7 @@ router.get('/:referenceCode', lookupLimiter, async (req, res) => {
       earlierUnits: i.swaps.map((s) => ({ name: s.fleetItem.name, registrationOrAssetCode: s.fleetItem.registrationOrAssetCode, from: s.onSiteFrom, to: s.onSiteTo })),
       monthlyRate: i.monthlyRateSnapshot,
       mobilizationFee: i.mobilizationFee,
-      deliveryLabel: delivery.label(i.fleetItem.category),
+      deliveryLabel: quotedLabel(i),
       startMeterReading: i.startMeterReading,
       endMeterReading: i.endMeterReading,
     })),
@@ -144,7 +143,7 @@ router.get('/:referenceCode', lookupLimiter, async (req, res) => {
     nextPayment: b.status === 'ACTIVE' || b.status === 'OVERDUE' ? nextPayment(b, now) : null,
     payments: b.payments.map((p) => ({ reference: p.mpesaOrBankRef, amountKes: p.amountKes, date: p.createdAt })),
     paymentInstructions: payable ? paymentInstructions(b.referenceCode) : null,
-    delivery: { term: delivery.term, note: delivery.note },
+    delivery,
     termsVersion: b.termsVersion,
     /** Null when the version is unknown. The page then says so, and never shows another one. */
     terms: await acceptedAgreement(b.termsVersion),

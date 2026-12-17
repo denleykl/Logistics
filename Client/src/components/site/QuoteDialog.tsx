@@ -6,7 +6,7 @@ import Dialog from '@/components/ui/Dialog'
 import Field from '@/components/ui/Field'
 import { Ledger, LedgerRow } from '@/components/ui/Ledger'
 import Notice from '@/components/ui/Notice'
-import { isoDay, kes, months } from '@/lib/format'
+import { capitalise, isoDay, kes, months } from '@/lib/format'
 import { previewQuote } from '@/lib/pricing'
 import { quoteList } from '@/lib/quote-list'
 import { RequestError, send } from '@/lib/request'
@@ -23,12 +23,13 @@ interface Dates {
 interface Props {
   machines: CatalogItem[]
   terms: Terms
-  limits: Site['rules']
+  site: Site
   onClose: () => void
 }
 
 /** One request for one or several machines. Each has its own dates; everything else is asked once. */
-export default function QuoteDialog({ machines, terms, limits, onClose }: Props) {
+export default function QuoteDialog({ machines, terms, site, onClose }: Props) {
+  const { rules: limits, delivery } = site
   const [client, setClient] = useState<Client>(EMPTY)
   const [dates, setDates] = useState<Record<string, Dates>>({})
   const [accepted, setAccepted] = useState(false)
@@ -158,10 +159,10 @@ export default function QuoteDialog({ machines, terms, limits, onClose }: Props)
               const { durationMonths } = datesOf(m.id)
               return <LedgerRow key={m.id} label={`${several ? `${m.name}, ` : ''}${months(durationMonths)} × ${kes(m.monthlyRateKes)}`} value={kes(m.monthlyRateKes * durationMonths)} />
             })}
-            <LedgerRow label={`${several ? 'One-way delivery' : first.deliveryLabel} to site`} value={transportKnown ? `from ${kes(estimate.transport)}` : 'In your quote'} />
+            <LedgerRow label={`${several ? capitalise(delivery.term) : first.deliveryLabel} to site`} value={transportKnown ? `from ${kes(estimate.transport)}` : 'In your quote'} />
             {several && <LedgerRow strong label="Estimate" value={`from ${kes(estimate.total)}`} />}
           </Ledger>
-          <p className="mt-2 text-sm text-muted">Your quote will show the exact delivery cost, and VAT if it applies. Return collection at the end of the hire is quoted separately.</p>
+          <p className="mt-2 text-sm text-muted">Your quote will show the exact delivery cost, and VAT if it applies.{delivery.note && ` ${delivery.note}`}</p>
         </section>
 
         <section aria-labelledby="terms-summary">

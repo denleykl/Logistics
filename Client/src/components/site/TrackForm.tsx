@@ -5,7 +5,7 @@ import { useState, type FormEvent } from 'react'
 import Field from '@/components/ui/Field'
 import Notice from '@/components/ui/Notice'
 import { send } from '@/lib/request'
-import { useBusiness } from './BusinessProvider'
+import { useBusiness } from './SiteProvider'
 
 /** Exchanges a reference and the phone or email on the booking for its private link. */
 export default function TrackForm({ referenceCode: known }: { referenceCode?: string }) {

@@ -1,20 +1,29 @@
 import '@fontsource-variable/archivo/wdth.css'
 import './globals.css'
 import type { Metadata, Viewport } from 'next'
-import type { ReactNode } from 'react'
-import BusinessProvider from '@/components/site/BusinessProvider'
-import { readBusiness } from '@/lib/site'
+import type { CSSProperties, ReactNode } from 'react'
+import NotReady from '@/components/site/NotReady'
+import SiteProvider from '@/components/site/SiteProvider'
+import { readSite } from '@/lib/site'
 
 export async function generateMetadata(): Promise<Metadata> {
-  const { name } = await readBusiness()
-  return { title: { default: name, template: `%s | ${name}` }, description: 'Plant machinery and commercial vehicles for hire by the month, across Kenya.' }
+  const site = await readSite()
+  if (!site) return { title: 'Starting up', robots: { index: false } }
+  const { name } = site.business
+  return { title: { default: name, template: `%s | ${name}` }, description: site.copy.tagline }
 }
-export const viewport: Viewport = { themeColor: '#171d23', colorScheme: 'light' }
+export async function generateViewport(): Promise<Viewport> {
+  const site = await readSite()
+  return { colorScheme: 'light', ...(site ? { themeColor: site.brand.colours.ink } : {}) }
+}
 
 export default async function RootLayout({ children }: { children: ReactNode }) {
+  const site = await readSite()
+  // The colours in Server/content/brand.ts, as --brand-accent, --brand-ink and so on. globals.css builds on them.
+  const colours = Object.fromEntries(Object.entries(site?.brand.colours ?? {}).map(([name, value]) => [`--brand-${name}`, value])) as CSSProperties
   return (
-    <html lang="en-KE" data-scroll-behavior="smooth">
-      <body><BusinessProvider business={await readBusiness()}>{children}</BusinessProvider></body>
+    <html lang="en-KE" data-scroll-behavior="smooth" style={colours}>
+      <body>{site ? <SiteProvider site={site}>{children}</SiteProvider> : <NotReady />}</body>
     </html>
   )
 }

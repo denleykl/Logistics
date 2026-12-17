@@ -3,21 +3,22 @@
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { useState } from 'react'
 import { Pill } from '@/components/ui/StatusPill'
-import { CATEGORIES, kes } from '@/lib/format'
+import { kes } from '@/lib/format'
 import { quoteList, useQuoteList } from '@/lib/quote-list'
 import type { CatalogItem, FleetCategory, Site, Terms } from '@/lib/types'
 import MachinePhoto from './MachinePhoto'
 import QuoteDialog from './QuoteDialog'
 import SectionLink from './SectionLink'
 
-export default function FleetCatalog({ items, terms, limits }: { items: CatalogItem[]; terms: Terms; limits: Site['rules'] }) {
+export default function FleetCatalog({ items, terms, site }: { items: CatalogItem[]; terms: Terms; site: Site }) {
+  const { machineTypes } = site.labels
   const router = useRouter()
   const pathname = usePathname()
   // The category lives in the address, so the homepage, an advert or a WhatsApp message can link straight to it.
   // Links shared before it was renamed use ?type=.
   const search = useSearchParams()
   const wanted = search.get('category') ?? search.get('type')
-  const category = wanted && wanted in CATEGORIES ? (wanted as FleetCategory) : null
+  const category = wanted && wanted in machineTypes ? (wanted as FleetCategory) : null
   const setCategory = (next: FleetCategory | null) => window.history.replaceState(null, '', next ? `${pathname}?category=${next}` : pathname)
   const [showLeased, setShowLeased] = useState(false)
   const [quoting, setQuoting] = useState(false)
@@ -25,7 +26,7 @@ export default function FleetCatalog({ items, terms, limits }: { items: CatalogI
   const listed = useQuoteList()
   const picked = listed.flatMap((id) => items.find((i) => i.id === id && i.availability === 'AVAILABLE') ?? [])
 
-  const categories = (Object.keys(CATEGORIES) as FleetCategory[]).filter((c) => items.some((i) => i.category === c))
+  const categories = (Object.keys(machineTypes) as FleetCategory[]).filter((c) => items.some((i) => i.category === c))
   const inCategory = items.filter((i) => !category || i.category === category)
   const visible = inCategory.filter((i) => showLeased || i.availability === 'AVAILABLE').sort((a, b) => Number(a.availability === 'LEASED') - Number(b.availability === 'LEASED'))
   const leased = inCategory.filter((i) => i.availability === 'LEASED').length
@@ -36,7 +37,7 @@ export default function FleetCatalog({ items, terms, limits }: { items: CatalogI
         <div role="group" aria-label="Machine type" className="-mx-4 flex gap-2 overflow-x-auto px-4 py-1 sm:mx-0 sm:flex-wrap sm:px-0">
           <button type="button" aria-pressed={!category} onClick={() => setCategory(null)} className="chip">All types</button>
           {categories.map((c) => (
-            <button key={c} type="button" aria-pressed={category === c} onClick={() => setCategory(c)} className="chip">{CATEGORIES[c]}</button>
+            <button key={c} type="button" aria-pressed={category === c} onClick={() => setCategory(c)} className="chip">{machineTypes[c]}</button>
           ))}
         </div>
         {leased > 0 && (
@@ -49,7 +50,7 @@ export default function FleetCatalog({ items, terms, limits }: { items: CatalogI
 
       {visible.length === 0 ? (
         <div className="mt-8 bg-fog px-6 py-12 text-center">
-          <p className="title text-xl">{category ? `All our ${CATEGORIES[category].toLowerCase()} are out working right now` : 'All our machines are out working right now'}</p>
+          <p className="title text-xl">{category ? `All our ${machineTypes[category].toLowerCase()} are out working right now` : 'All our machines are out working right now'}</p>
           <p className="mt-2 text-muted">Each one comes back here once it is home and inspected. <SectionLink section="callback" className="link font-semibold text-ink">Ask us when one is due</SectionLink></p>
         </div>
       ) : (
@@ -118,7 +119,7 @@ export default function FleetCatalog({ items, terms, limits }: { items: CatalogI
         <QuoteDialog
           machines={picked}
           terms={terms}
-          limits={limits}
+          site={site}
           onClose={() => {
             setQuoting(false)
             router.refresh()

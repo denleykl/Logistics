@@ -1,9 +1,10 @@
 'use client'
 
 import { useState, type ReactNode } from 'react'
+import { useSite } from '@/components/site/SiteProvider'
 import Field from '@/components/ui/Field'
 import Notice from '@/components/ui/Notice'
-import { date, days, daysBetween, kes, meter, months, STATUS_LABELS } from '@/lib/format'
+import { date, days, daysBetween, kes, meter, months } from '@/lib/format'
 import { staffSend } from '@/lib/request'
 import type { BookingDetail, BookingItem } from '@/lib/types'
 import { useAction } from './useAction'
@@ -128,6 +129,7 @@ interface Props {
 
 /** One machine on a booking, in two lines. Swap and Remove appear only while they are possible, and open under the row. */
 export default function MachineRow({ booking, item, now, onDone, onOpen, rate, control, selected = false, children }: Props) {
+  const { statuses } = useSite().labels
   const [panel, setPanel] = useState<'swap' | 'remove' | null>(null)
   const { fleetItem: unit, lockedBy } = item
   const open = !['COMPLETED', 'REJECTED', 'CANCELLED'].includes(booking.status)
@@ -162,7 +164,7 @@ export default function MachineRow({ booking, item, now, onDone, onOpen, rate, c
       </div>
       {broken && <p className="mt-1.5 text-sm font-semibold text-red">{broken.category === 'ROUTINE_SERVICE' ? 'Service' : 'Breakdown'} open, {days(Math.max(1, daysBetween(broken.reportedAt, new Date(now))))} <span className="font-normal text-muted">{broken.notes}</span></p>}
       {item.swaps.length > 0 && <p className="mt-1 text-sm text-muted">Took over from {item.swaps.map((s) => `${s.fleetItem.registrationOrAssetCode} on ${date(s.onSiteTo)}`).join(', ')}</p>}
-      {lockedBy && <p className="mt-1.5 text-sm font-semibold text-red">Held by <button type="button" className="link" onClick={() => onOpen(lockedBy.id)}>{lockedBy.referenceCode}</button> ({STATUS_LABELS[lockedBy.status].toLowerCase()}). Swap {canRemove ? 'or remove it' : 'it'} to go ahead.</p>}
+      {lockedBy && <p className="mt-1.5 text-sm font-semibold text-red">Held by <button type="button" className="link" onClick={() => onOpen(lockedBy.id)}>{lockedBy.referenceCode}</button> ({statuses[lockedBy.status].toLowerCase()}). Swap {canRemove ? 'or remove it' : 'it'} to go ahead.</p>}
       {item.itemStatus === 'PENDING' && unit.isBlacklisted && <p className="mt-1.5 text-sm font-semibold text-red">Out of service: {unit.blacklistReason}. Swap {canRemove ? 'or remove it' : 'it'} to go ahead.</p>}
       {open && paperwork(item, now).map((p) => <p key={p.text} className={`mt-1 text-sm font-semibold ${p.expired ? 'text-red' : 'text-amber-text'}`}>{p.text}</p>)}
       {panel === 'swap' && canSwap && <SwapPanel booking={booking} item={item} onDone={done} onCancel={close} />}

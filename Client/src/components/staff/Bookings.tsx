@@ -2,8 +2,8 @@
 
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useSite } from '@/components/site/SiteProvider'
 import Notice from '@/components/ui/Notice'
-import { STATUS_LABELS } from '@/lib/format'
 import { staffSend } from '@/lib/request'
 import type { BookingList, BookingStatus } from '@/lib/types'
 import BookingDrawer from './BookingDrawer'
@@ -26,8 +26,9 @@ export default function Bookings() {
   const router = useRouter()
   const pathname = usePathname()
   const params = useSearchParams()
+  const { statuses } = useSite().labels
   const statusParam = params.get('status')
-  const status = statusParam && statusParam in STATUS_LABELS ? (statusParam as BookingStatus) : null
+  const status = statusParam && statusParam in statuses ? (statusParam as BookingStatus) : null
   const viewParam = params.get('view')
   const view: ViewId = status ? viewOf(status) : viewParam && viewParam in VIEWS ? (viewParam as ViewId) : 'open'
   const query = params.get('q') ?? ''
@@ -130,7 +131,7 @@ export default function Bookings() {
             <div role="group" aria-label="Closed as" className="mb-5 flex flex-wrap gap-2">
               {CLOSED.map((s) => (
                 <button key={s} type="button" aria-pressed={single === s} onClick={() => navigate({ view: 'closed', status: s, page: null })} className="chip">
-                  {STATUS_LABELS[s]} <span className="tabular font-medium">{counts[s] ?? 0}</span>
+                  {statuses[s]} <span className="tabular font-medium">{counts[s] ?? 0}</span>
                 </button>
               ))}
             </div>
@@ -143,7 +144,7 @@ export default function Bookings() {
       {!ready && !error && <p role="status" className="py-10 text-muted">Loading bookings…</p>}
       {ready && ready.groups.length === 0 && (
         <div className="bg-white px-6 py-14 text-center">
-          <p className="title text-lg">{query ? 'No bookings found' : single ? `No ${STATUS_LABELS[single].toLowerCase()} bookings` : VIEWS[view].empty}</p>
+          <p className="title text-lg">{query ? 'No bookings found' : single ? `No ${statuses[single].toLowerCase()} bookings` : VIEWS[view].empty}</p>
           <p className="mt-1 text-muted">{query ? 'Try a reference, company name, number plate or payment receipt.' : view === 'open' ? 'New quote requests from the website appear here.' : 'Bookings move here as their status changes.'}</p>
         </div>
       )}

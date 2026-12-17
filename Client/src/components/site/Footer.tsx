@@ -1,18 +1,20 @@
 import Link from 'next/link'
-import { readBusiness } from '@/lib/site'
+import { readSite } from '@/lib/site'
 import PhoneNumber from './PhoneNumber'
 import Wordmark from './Wordmark'
 import SectionLink from './SectionLink'
 
 export default async function Footer() {
-  const business = await readBusiness()
+  const site = await readSite()
+  if (!site) return null
+  const { business, copy } = site
   const hasContact = Boolean(business.phone || business.whatsappLink || business.email)
   return (
     <footer className="mt-auto bg-ink text-white print:hidden">
       <div className="mx-auto grid max-w-7xl gap-x-16 gap-y-10 px-4 pt-12 pb-28 sm:grid-cols-2 sm:pb-12 sm:px-8 lg:grid-cols-[2fr_1fr_1fr]">
         <div>
           <Wordmark />
-          <p className="mt-4 max-w-sm text-faint">Plant machinery and commercial vehicles for hire by the month, across Kenya.</p>
+          <p className="mt-4 max-w-sm text-faint">{copy.tagline}</p>
           {business.demoNote && <p className="mt-4 max-w-sm border-l-4 border-amber pl-3 text-sm">{business.demoNote}</p>}
         </div>
         {(hasContact || business.yard) && <address className="not-italic">

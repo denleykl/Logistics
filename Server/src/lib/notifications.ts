@@ -1,10 +1,10 @@
 import type { BookingStatus, BreakdownLog, Inquiry } from '@prisma/client'
 import { config } from '../config'
-import { business, DEMO_NOTE, rules } from '../settings'
+import { brand, business, DEMO_NOTE, rules } from '../settings'
 import { nextPayment, owedBy } from './billing'
 import { openBreakdown, unitLabel, type BookingWithItems, type ItemWithUnit, type PaymentOutcome } from './booking-state-machine'
 import { formatDate, formatDateTime } from './dates'
-import { capitalise, deliveryOf } from './delivery'
+import { capitalise, deliveryOf, quotedLabel } from './delivery'
 import { sendEmail, type DeliveryResult } from './email'
 import { paymentInstructions } from './payment-instructions'
 import { formatKes, liveItems, percent, upfrontDue } from './pricing'
@@ -148,7 +148,7 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
         rows: [
           ...items.flatMap((i): Row[] => [
             [`${one ? '' : `${unitLabel(i.fleetItem)}: `}${months(i.durationMonths)} × ${formatKes(i.monthlyRateSnapshot)}`, formatKes(i.durationMonths * i.monthlyRateSnapshot)],
-            [`${delivery.label(i.fleetItem.category)}${one ? ' to your site' : `, ${i.fleetItem.registrationOrAssetCode}`} (mobilization)`, formatKes(i.mobilizationFee ?? 0)],
+            [`${quotedLabel(i)}${one ? ' to your site' : `, ${i.fleetItem.registrationOrAssetCode}`} (mobilization)`, formatKes(i.mobilizationFee ?? 0)],
           ]),
           ...(vat ? [[vat, formatKes(b.vatAmount ?? 0)] as Row] : []),
         ],
@@ -448,25 +448,26 @@ const ENTITIES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;
 const esc = (value: string) => value.replace(/[&<>"']/g, (c) => ENTITIES[c])
 
 export function renderHtml(m: Message): string {
-  const p = (text: string) => `<p style="margin:0 0 14px;font-size:15px;line-height:1.55;color:#2b333b">${esc(text)}</p>`
+  const c = brand.colours
+  const p = (text: string) => `<p style="margin:0 0 14px;font-size:15px;line-height:1.55;color:${c.charcoal}">${esc(text)}</p>`
   const row = ([k, v]: [string, string], strong = false) =>
-    `<tr><td style="padding:10px 12px 10px 0;border-top:1px solid #d9dee3;font-size:14px;color:${strong ? '#14191e' : '#56616c'};${strong ? 'font-weight:700' : ''}">${esc(k)}</td>` +
-    `<td align="right" style="padding:10px 0;border-top:1px solid #d9dee3;font-size:${strong ? 17 : 14}px;font-weight:${strong ? 700 : 600};color:#14191e">${esc(v)}</td></tr>`
+    `<tr><td style="padding:10px 12px 10px 0;border-top:1px solid ${c.line};font-size:14px;color:${strong ? c.ink : c.muted};${strong ? 'font-weight:700' : ''}">${esc(k)}</td>` +
+    `<td align="right" style="padding:10px 0;border-top:1px solid ${c.line};font-size:${strong ? 17 : 14}px;font-weight:${strong ? 700 : 600};color:${c.ink}">${esc(v)}</td></tr>`
   const tableOf = (rows: [string, string][] = [], total?: [string, string]) =>
     rows.length || total
       ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:6px 0 20px">${rows.map((r) => row(r)).join('')}${total ? row(total, true) : ''}</table>`
       : ''
   const button = m.action
-    ? `<a href="${esc(m.action.url)}" style="display:inline-block;margin:6px 0 4px;padding:13px 22px;background:#ffb000;color:#14191e;font-size:15px;font-weight:700;text-decoration:none;border-radius:4px">${esc(m.action.label)}</a>`
+    ? `<a href="${esc(m.action.url)}" style="display:inline-block;margin:6px 0 4px;padding:13px 22px;background:${c.accent};color:${c.ink};font-size:15px;font-weight:700;text-decoration:none;border-radius:4px">${esc(m.action.label)}</a>`
     : ''
   const footer = [business.name, business.yard, business.phone, business.email, business.demo ? DEMO_NOTE : ''].filter(Boolean).map(esc).join('<br>')
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${esc(m.subject)}</title></head>
-<body style="margin:0;padding:24px 12px;background:#e9ecef;font-family:Arial,Helvetica,sans-serif">
+<body style="margin:0;padding:24px 12px;background:${c.fog};font-family:Arial,Helvetica,sans-serif">
 <table role="presentation" align="center" width="100%" cellpadding="0" cellspacing="0" style="max-width:580px;margin:0 auto;background:#fff">
-<tr><td style="padding:18px 28px;background:#1d242b;border-bottom:5px solid #ffb000;color:#fff;font-size:18px;font-weight:700">${esc(business.name)}</td></tr>
-<tr><td style="padding:28px"><h1 style="margin:0 0 16px;font-size:23px;line-height:1.25;color:#14191e">${esc(m.heading)}</h1>
+<tr><td style="padding:18px 28px;background:${c.ink};border-bottom:5px solid ${c.accent};color:#fff;font-size:18px;font-weight:700">${esc(business.name)}</td></tr>
+<tr><td style="padding:28px"><h1 style="margin:0 0 16px;font-size:23px;line-height:1.25;color:${c.ink}">${esc(m.heading)}</h1>
 ${m.intro.map(p).join('')}${tableOf(m.rows, m.total)}${(m.outro ?? []).map(p).join('')}${tableOf(m.payment)}${button}</td></tr>
-<tr><td style="padding:18px 28px;background:#f4f6f7;font-size:12px;line-height:1.6;color:#56616c">${footer}</td></tr>
+<tr><td style="padding:18px 28px;background:${c.paper};font-size:12px;line-height:1.6;color:${c.muted}">${footer}</td></tr>
 </table></body></html>`
 }
 
