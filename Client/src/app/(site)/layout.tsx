@@ -1,6 +1,7 @@
-import type { ReactNode } from 'react'
+import { Suspense, type ReactNode } from 'react'
 import Footer from '@/components/site/Footer'
 import Header from '@/components/site/Header'
+import QuickBar from '@/components/site/QuickBar'
 
 export default function SiteLayout({ children }: { children: ReactNode }) {
   return (
@@ -9,6 +10,7 @@ export default function SiteLayout({ children }: { children: ReactNode }) {
       <Header />
       <main id="main">{children}</main>
       <Footer />
+      <Suspense><QuickBar /></Suspense>
     </div>
   )
 }

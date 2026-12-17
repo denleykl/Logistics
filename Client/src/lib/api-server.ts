@@ -1,6 +1,8 @@
 import 'server-only'
+import { cache } from 'react'
 import { headers } from 'next/headers'
 import { connection, NextResponse } from 'next/server'
+import type { CatalogItem } from './types'
 
 /** The Express API. Only this server talks to it, and browsers never see the address. */
 export const API_URL = (process.env.API_URL ?? process.env.SERVER_URL ?? 'http://localhost:4000').replace(/\/+$/, '')
@@ -45,6 +47,9 @@ export async function readApi<T>(path: string, init?: RequestInit): Promise<{ da
     return { data: null, error: 'UNREACHABLE' }
   }
 }
+
+/** The public fleet, read once per page however many parts of it ask. */
+export const readFleet = cache(() => readApi<CatalogItem[]>('/api/quote/fleet'))
 
 /**
  * 503 with a message that says what to do. The address and cause are shown only in development,

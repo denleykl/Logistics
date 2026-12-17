@@ -6,7 +6,7 @@ import Dialog from '@/components/ui/Dialog'
 import Field from '@/components/ui/Field'
 import { Ledger, LedgerRow } from '@/components/ui/Ledger'
 import Notice from '@/components/ui/Notice'
-import { isoDay, kes, months } from '@/lib/format'
+import { deliveryLabel, isoDay, kes, months } from '@/lib/format'
 import { previewQuote } from '@/lib/pricing'
 import { quoteList } from '@/lib/quote-list'
 import { RequestError, send } from '@/lib/request'
@@ -81,7 +81,7 @@ export default function QuoteDialog({ machines, terms, onClose }: Props) {
       <Dialog title="Thank you. We have your request" onClose={onClose} variant="narrow">
         <p>Your booking reference is</p>
         <p className="display tabular my-2 text-4xl">{result.referenceCode}</p>
-        <p className="text-muted">We have also sent it to {client.clientEmail} and {client.clientPhone}. Next, we work out transport to {client.siteLocation} and send you the full price.</p>
+        <p className="text-muted">We have also sent it to {client.clientEmail} and {client.clientPhone}. Next, we work out delivery to {client.siteLocation} and send you the full price.</p>
         <Notice className="mt-5">There is nothing to pay now. Once you are happy with the quote, tell us and we will reserve {result.what} for you. Until then, other people can still book {result.what.startsWith('all') ? 'them' : 'it'}.</Notice>
         <div className="mt-6 flex flex-wrap gap-3">
           <Link href={`/quote/${result.referenceCode}?k=${result.trackingKey}`} className="btn btn-primary">Follow this request</Link>
@@ -157,10 +157,10 @@ export default function QuoteDialog({ machines, terms, onClose }: Props) {
               const { durationMonths } = datesOf(m.id)
               return <LedgerRow key={m.id} label={`${several ? `${m.name}, ` : ''}${months(durationMonths)} × ${kes(m.monthlyRateKes)}`} value={kes(m.monthlyRateKes * durationMonths)} />
             })}
-            <LedgerRow label="Transport to site" value={transportKnown ? `from ${kes(estimate.transport)}` : 'In your quote'} />
+            <LedgerRow label={`${several ? 'One-way delivery' : deliveryLabel(first.category)} to site`} value={transportKnown ? `from ${kes(estimate.transport)}` : 'In your quote'} />
             {several && <LedgerRow strong label="Estimate" value={`from ${kes(estimate.total)}`} />}
           </Ledger>
-          <p className="mt-2 text-sm text-muted">Your quote will show the exact transport cost, and VAT if it applies.</p>
+          <p className="mt-2 text-sm text-muted">Your quote will show the exact delivery cost, and VAT if it applies. Return collection at the end of the hire is quoted separately.</p>
         </section>
 
         <section aria-labelledby="terms-summary">

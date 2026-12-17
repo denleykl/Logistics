@@ -86,7 +86,7 @@ export default function FleetForm({ item, onClose, onDone }: { item: FleetListIt
 
         <Group title="Pricing">
           <Field label="Monthly rate (KES)" hint={unusual ? undefined : rateHint} error={fieldErrors.monthlyRateKes}><input inputMode="numeric" className="tabular" {...set('monthlyRateKes')} /></Field>
-          <Field label="Transport from (KES)" hint="Lowest usual mobilization fee" error={fieldErrors.estimatedMobilizationKes}><input inputMode="numeric" className="tabular" {...set('estimatedMobilizationKes')} /></Field>
+          <Field label="One-way delivery from (KES)" hint="Lowest usual mobilization fee, one way" error={fieldErrors.estimatedMobilizationKes}><input inputMode="numeric" className="tabular" {...set('estimatedMobilizationKes')} /></Field>
           {unusual && <Notice tone="warning" className="sm:col-span-2">{rateHint}. Check the type and the rate before you save.</Notice>}
         </Group>
 

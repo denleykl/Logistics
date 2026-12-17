@@ -41,10 +41,10 @@ export default function CallbackForm() {
 
   if (sent) {
     return (
-      <div className="bg-white p-6 sm:p-8">
+      <div className="border-t-4 border-amber bg-white p-6 sm:p-8">
         <h3 ref={doneRef} tabIndex={-1} className="title text-2xl outline-none">Thank you, {sent.name.trim().split(/\s+/)[0]}</h3>
         <p className="mt-3 text-lg">We have your message and will call you on <strong className="tabular whitespace-nowrap">{sent.phone}</strong>.</p>
-        {business.hours && <p className="mt-2 text-muted">Our hours are {business.hours}.</p>}
+        {business.hours && <p className="mt-2 text-muted">Dispatch hours: {business.hours}</p>}
         <button type="button" onClick={() => setSent(null)} className="link mt-6 font-semibold">Send another message</button>
       </div>
     )
@@ -52,14 +52,14 @@ export default function CallbackForm() {
 
   const fields = error?.fields ?? {}
   return (
-    <form ref={formRef} onSubmit={submit} noValidate className="space-y-5 bg-white p-6 sm:p-8">
+    <form ref={formRef} onSubmit={submit} noValidate className="space-y-5 border-t-4 border-amber bg-white p-6 sm:p-8">
       <Field label="Name" error={fields.name}><input name="name" autoComplete="name" /></Field>
       <Field label="Phone or WhatsApp" error={fields.phone}><input name="phone" type="tel" autoComplete="tel" placeholder="0712 345 678" /></Field>
-      <Field label="What kind of job or machine are you planning for?" hint="A few words is plenty." error={fields.message}><textarea name="message" rows={3} placeholder="Drainage work in Ruiru, about two months" /></Field>
+      <Field label="About the job" error={fields.message}><textarea name="message" rows={3} placeholder="Drainage work in Ruiru, about two months" /></Field>
       {/* Invisible to people. Bots that fill in every field give themselves away. */}
       <div className="hidden" aria-hidden="true"><input name="website" tabIndex={-1} autoComplete="off" /></div>
       {error && Object.keys(fields).length === 0 && <Notice tone="error">{error.message}</Notice>}
-      <button type="submit" disabled={busy} className="btn btn-dark w-full text-lg">{busy ? 'Sending…' : 'Ask for a callback'}</button>
+      <button type="submit" disabled={busy} className="btn btn-primary w-full text-lg">{busy ? 'Sending…' : 'Ask for a callback'}</button>
       <p className="text-sm text-muted">We use your number only to talk to you about your job.</p>
     </form>
   )

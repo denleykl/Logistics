@@ -4,7 +4,7 @@ import { Facts, Ledger, LedgerRow } from '@/components/ui/Ledger'
 import Machine from '@/components/ui/Machine'
 import Notice from '@/components/ui/Notice'
 import StatusPill from '@/components/ui/StatusPill'
-import { clientNames, date, dateTime, kes, meter, months } from '@/lib/format'
+import { clientNames, date, dateTime, deliveryLabel, kes, meter, months } from '@/lib/format'
 import type { FullBooking, LimitedBooking, NextPayment, PaymentInstructions, TrackedBooking, TrackedMachine } from '@/lib/types'
 import BookingDocument, { documentName } from './BookingDocument'
 import BookingProgress from './BookingProgress'
@@ -20,7 +20,7 @@ function nextStep(b: FullBooking): ReactNode {
   const payment = next && <> {next.late ? <>A payment of <strong>{kes(next.amountKes)}</strong> was due on {date(next.dueDate)}. If you have already paid, thank you, and please send us the receipt code.</> : <>Your next payment is <strong>{kes(next.amountKes)}</strong> by {date(next.dueDate)}.</>}</>
   switch (b.status) {
     case 'PENDING_REVIEW':
-      return `We are working out transport to your site. Your quote will arrive by email and SMS, and there is nothing to pay yet. We reserve ${machine} once you are happy with the price.`
+      return `We are working out delivery to your site. Your quote will arrive by email and SMS, and there is nothing to pay yet. We reserve ${machine} once you are happy with the price.`
     case 'QUOTED':
       return `Your quote is ready. Take your time with it. When you are ready, reply to our email with your LPO or call us, and we will reserve ${machine} for you.`
     case 'APPROVED':
@@ -38,7 +38,7 @@ function nextStep(b: FullBooking): ReactNode {
     }
     case 'OVERDUE': {
       const late = b.machines.filter((m) => m.overdue)
-      return <>{late.length === 1 ? <>The lease on the {late[0].name} ended on <strong>{date(late[0].endDate)}</strong> and it has not been returned.</> : <>{late.length} of your machines have passed their end dates and have not been returned.</>} Please call us today so we can extend the lease or arrange collection.</>
+      return <>{late.length === 1 ? <>The lease on the {late[0].name} ended on <strong>{date(late[0].endDate)}</strong> and it has not been returned.</> : <>{late.length} of your machines have passed their end dates and have not been returned.</>} Please call us today so we can extend the lease or quote you for collection.</>
     }
     case 'COMPLETED':
       return `${one ? 'The machine is' : 'Your machines are all'} back at our yard and everything is closed. Thank you for working with us.`
@@ -89,7 +89,7 @@ function HowToPay({ pay, due, next, reserved, several }: { pay: PaymentInstructi
   return (
     <section className="bg-white p-5 sm:p-7">
       <h2 className="title text-xl">How to pay</h2>
-      {due > 0 && <p className="mt-1 text-muted">Pay <strong className="tabular text-ink">{kes(due)}</strong> (first month plus transport{several && ', for all your machines together'}) before delivery.{!reserved && ` To keep your money safe, please pay only after we confirm that ${several ? 'your machines are' : 'the machine is'} reserved for you.`}</p>}
+      {due > 0 && <p className="mt-1 text-muted">Pay <strong className="tabular text-ink">{kes(due)}</strong> (first month plus one-way delivery{several && ', for all your machines together'}) before delivery.{!reserved && ` To keep your money safe, please pay only after we confirm that ${several ? 'your machines are' : 'the machine is'} reserved for you.`}</p>}
       {next && <p className="mt-1 text-muted">{next.late ? 'Due since' : 'Your next payment is due by'} {date(next.dueDate)}: <strong className="tabular text-ink">{kes(next.amountKes)}</strong>.</p>}
       {!pay.mpesa && !pay.bank && (
         <Notice className="mt-4" tone="warning">
@@ -165,15 +165,16 @@ function Full({ booking: b }: { booking: FullBooking }) {
             {b.machines.map((m) => (
               <Fragment key={m.id}>
                 <LedgerRow label={<>{several && <span className="block font-semibold text-ink">{m.name}</span>}{months(m.durationMonths)} × {kes(m.monthlyRate)}</>} value={kes(m.monthlyRate * m.durationMonths)} />
-                {several && m.mobilizationFee !== null && <LedgerRow label={`Transport for ${m.registrationOrAssetCode}`} value={kes(m.mobilizationFee)} />}
+                {several && m.mobilizationFee !== null && <LedgerRow label={`${deliveryLabel(m.category)}, ${m.registrationOrAssetCode}`} value={kes(m.mobilizationFee)} />}
               </Fragment>
             ))}
-            {(!several || !b.quote) && <LedgerRow label="Transport to your site" value={b.quote ? kes(b.quote.mobilization) : 'To be confirmed'} />}
+            {(!several || !b.quote) && <LedgerRow label={`${several ? 'One-way delivery' : deliveryLabel(b.machines[0].category)} to your site`} value={b.quote ? kes(b.quote.mobilization) : 'To be confirmed'} />}
             {b.quote && b.quote.replacementTransport > 0 && <LedgerRow label="Transport for a replacement machine" value={kes(b.quote.replacementTransport)} />}
             {b.quote && b.quote.credits > 0 && <LedgerRow label="Credit for days lost to breakdowns" value={`−\u00a0${kes(b.quote.credits)}`} />}
             {b.quote && <LedgerRow label="VAT (16%)" value={b.quote.vatAmount === null ? 'Not applied' : kes(b.quote.vatAmount)} />}
             {b.quote && <LedgerRow strong label="Total" value={kes(b.quote.total)} />}
           </Ledger>
+          {!closed && b.status !== 'COMPLETED' && <p className="mt-2 text-sm text-muted">Return collection at the end of the hire is quoted separately.</p>}
           {b.payments.length > 0 && b.quote && (
             <>
               <h3 className="mt-6 font-bold">Payments received</h3>

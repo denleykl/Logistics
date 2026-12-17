@@ -28,6 +28,9 @@ export function clientNames({ clientName, companyName }: { clientName: string; c
   return { main: companyName, contact: normal(clientName) === normal(companyName) ? null : clientName }
 }
 
+/** Heavy plant cannot drive to site, so it goes on a low-bed. Delivery is always one way: return collection is quoted separately. */
+export const deliveryLabel = (category: FleetCategory) => (category === 'EARTHMOVING' || category === 'HEAVY_EXCAVATION' ? 'One-way low-bed delivery' : 'One-way delivery')
+
 export const days = (n: number) => `${n} ${n === 1 ? 'day' : 'days'}`
 /** Calendar days in Nairobi from one moment to another. Lost days are counted this way, and never as less than 1. */
 export const daysBetween = (from: Date | string, to: Date | string) => Math.round((Date.parse(isoDay(to)) - Date.parse(isoDay(from))) / 86_400_000)

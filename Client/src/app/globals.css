@@ -22,6 +22,7 @@
   --color-amber: #ffb000; /* safety amber: the one accent */
   --color-amber-press: #e69c00;
   --color-amber-text: #7d5200; /* amber as text on light */
+  --color-amber-ink: #4a3300; /* quiet text on amber, 6:1 */
   --color-amber-wash: #fff1cc;
   --color-emerald: #0a7a50;
   --color-emerald-wash: #d9f2e6;
@@ -373,6 +374,11 @@
   }
 }
 
+/* Out of the way while someone is typing or sending a form. Outside the layers, so it wins over the bar's own display. */
+body:has(form:focus-within) .quick-bar {
+  display: none;
+}
+
 @utility tabular {
   font-variant-numeric: tabular-nums;
 }
@@ -421,7 +427,6 @@
     display: flex;
     flex: var(--cm) 1 0;
     flex-direction: column;
-    min-width: 0;
   }
 }
 

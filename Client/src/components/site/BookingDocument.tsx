@@ -48,7 +48,7 @@ export default function BookingDocument({ booking: b }: { booking: FullBooking }
       {closed && <p className="mb-6 border-l-4 border-red pl-3 font-semibold">{b.status === 'CANCELLED' ? 'This booking was cancelled.' : 'This request was declined.'} {b.closureReason}</p>}
 
       <table className="w-full">
-        <thead><tr><th>Machine</th><th>Lease</th><th>Monthly rate</th><th>Rental</th><th>Transport</th></tr></thead>
+        <thead><tr><th>Machine</th><th>Lease</th><th>Monthly rate</th><th>Rental</th><th>One-way delivery</th></tr></thead>
         <tbody>
           {b.machines.map((m) => (
             <tr key={m.id}>
@@ -65,7 +65,7 @@ export default function BookingDocument({ booking: b }: { booking: FullBooking }
       {quote && (
         <dl className="print-totals">
           <div><dt>Rental</dt><dd>{kes(quote.rental)}</dd></div>
-          <div><dt>Transport to site (mobilization)</dt><dd>{kes(quote.mobilization)}</dd></div>
+          <div><dt>One-way delivery to site (mobilization)</dt><dd>{kes(quote.mobilization)}</dd></div>
           {quote.replacementTransport > 0 && <div><dt>Transport for a replacement machine</dt><dd>{kes(quote.replacementTransport)}</dd></div>}
           {quote.credits > 0 && <div><dt>Credit for days lost to breakdowns</dt><dd>−{'\u00a0'}{kes(quote.credits)}</dd></div>}
           {quote.vatAmount !== null && <div><dt>VAT (16%)</dt><dd>{kes(quote.vatAmount)}</dd></div>}
@@ -73,7 +73,7 @@ export default function BookingDocument({ booking: b }: { booking: FullBooking }
           {b.payments.map((p) => <div key={p.reference}><dt>Received {date(p.date)}, {p.reference}</dt><dd>−{'\u00a0'}{kes(p.amountKes)}</dd></div>)}
           {b.payments.length > 0 && <div className="strong"><dt>{balance < 0 ? 'Paid above the total' : 'Balance'}</dt><dd>{kes(Math.abs(balance))}</dd></div>}
           {b.nextPayment && <div><dt>{b.nextPayment.late ? 'Due since' : 'Next payment, due by'} {date(b.nextPayment.dueDate)}</dt><dd>{kes(b.nextPayment.amountKes)}</dd></div>}
-          {dueNow > 0 && !b.nextPayment && !closed && <div><dt>Due before delivery (first month + transport)</dt><dd>{kes(dueNow)}</dd></div>}
+          {dueNow > 0 && !b.nextPayment && !closed && <div><dt>Due before delivery (first month + one-way delivery)</dt><dd>{kes(dueNow)}</dd></div>}
         </dl>
       )}
 
@@ -95,6 +95,7 @@ export default function BookingDocument({ booking: b }: { booking: FullBooking }
 
       <footer className="mt-8 border-t border-line pt-3 text-muted">
         <p>{b.termsAcceptedAt ? `Dry-Lease Agreement ${b.terms.version}, accepted by the client on ${dateTime(b.termsAcceptedAt)}.` : `Dry-Lease Agreement ${b.terms.version} applies.`} This document is not a tax invoice.</p>
+        {!closed && <p>Return collection at the end of the hire is quoted separately.</p>}
       </footer>
     </article>
   )

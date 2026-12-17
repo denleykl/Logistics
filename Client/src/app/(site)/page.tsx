@@ -3,32 +3,33 @@ import Link from 'next/link'
 import CallbackForm from '@/components/site/CallbackForm'
 import ContactButtons from '@/components/site/ContactButtons'
 import Lineup from '@/components/site/Lineup'
-import { business } from '@/lib/business'
+import SectionLink from '@/components/site/SectionLink'
+import { business, hasDirectLine } from '@/lib/business'
 
 export const metadata: Metadata = {
   title: { absolute: `Plant machinery and truck hire by the month in Nairobi | ${business.name}` },
-  description: 'Inspected, insured and GPS-tracked machines for hire by the month, from our yard in Syokimau to your site. Look around, or ask us anything. No commitment.',
+  description: 'Inspected, insured and GPS-tracked machines for hire by the month, delivered to your site from our yard in Syokimau. You provide the licensed operator.',
 }
 
-// This page is for people who are still deciding, so it has no prices. Rates are on /fleet.
-// What it promises must stay true to the agreement in Server/src/lib/terms.ts.
+// The brand page. It shows only a "from" rate for each type, read live (components/site/Lineup.tsx).
+// Full rates are on /fleet. Do not promise here what the live agreement in Server/src/lib/terms.ts does not.
 const REASONS = [
-  ['Easier on your cash', 'Buying a machine can tie up millions before the job has paid you anything. A monthly rate is easy to plan for, and leaves that money free for materials and wages.'],
-  ['Checked before it reaches you', 'We inspect every machine at our yard, service it on a 250-hour cycle, insure it and track it by GPS. Your team starts with a machine it can trust.'],
-  ['No surprises on the bill', 'Every monthly rate is published, and transport has its own line in your quote. You pay only after you have seen the full price and we have reserved your machine.'],
+  ['Easier on your cash', 'A monthly rate is easy to plan for, and leaves your money free for materials and wages.'],
+  ['Checked before it reaches you', 'We inspect every machine at our yard, service it on a 250-hour cycle, insure it and track it by GPS.'],
+  ['A clear bill', 'Every monthly rate is published. Delivery and VAT each have their own line in your quote.'],
 ] as const
 
 const STEPS = [
-  ['Tell us about the job', 'Choose a machine yourself, or describe the work and we will suggest one.'],
-  ['See the full price', 'We send a clear quote with transport to your site. Take your time with it.'],
-  ['Say yes when you are ready', 'Reply with your LPO or call us, and we reserve the machine for you.'],
-  ['Pay the first month', 'By M-Pesa or bank transfer. We confirm every payment by email and SMS.'],
-  ['We deliver and check it together', 'We go over the machine with your team before we hand it over.'],
+  ['Choose your machine', 'Pick one from the fleet, or describe the work and we will suggest one.'],
+  ['Check your quote', 'It shows the monthly rate, one-way delivery, and VAT where it applies.'],
+  ['Confirm the booking', 'Reply with your LPO or call us, and we reserve the machine.'],
+  ['Pay the first month and delivery', 'By M-Pesa or bank transfer. We confirm every payment by email and SMS.'],
+  ['Receive the machine', 'We go over it with your team on site before we hand it over.'],
 ] as const
 
 const COSTS = [
   {
-    title: 'Included in the monthly rate',
+    title: 'Included in monthly hire',
     items: [
       ['Scheduled servicing', 'Including the 250-hour engine and hydraulic service.'],
       ['Insurance', 'Comprehensive commercial or plant cover.'],
@@ -36,17 +37,17 @@ const COSTS = [
     ],
   },
   {
-    title: 'Managed by your site team',
+    title: 'Your responsibility',
     items: [
-      ['Your own operator', 'Someone licensed or certified, whom you already know.'],
+      ['Your own operator', 'Someone licensed or certified, employed by you.'],
       ['Fuel and daily checks', 'Diesel, greasing and fluid levels.'],
-      ['Overnight security', 'A safe place to park on site.'],
+      ['Overnight security', 'You provide secure overnight parking on site.'],
     ],
   },
   {
-    title: 'Priced in your quote',
+    title: 'Charged separately',
     items: [
-      ['Transport', 'From our yard to your site and back.'],
+      ['Transport', 'One-way delivery to your site — low-bed transport for heavy machinery. Return collection is quoted separately.'],
       ['VAT', 'On its own line, where it applies.'],
     ],
   },
@@ -58,21 +59,28 @@ const heading = 'display text-3xl sm:text-4xl'
 export default function Home() {
   return (
     <>
-      <section className="bg-amber pb-10">
-        <div className="mx-auto max-w-7xl px-4 pt-14 pb-14 sm:px-8 sm:pt-20 sm:pb-20">
-          <h1 className="display max-w-[17ch] text-[2.75rem] sm:text-6xl lg:text-7xl">The right machine for your site, without buying it</h1>
-          <p className="mt-6 max-w-[50ch] text-lg sm:text-xl">Inspected, insured and ready to work, from our yard in Syokimau to your site. Hire by the month and keep your money on the job.</p>
-          <div className="mt-8 flex flex-wrap gap-3">
-            <Link href="/fleet" className="btn btn-dark px-6 text-lg">Explore the fleet</Link>
-            <a href="#talk" className="btn border-ink px-6 text-lg hover:bg-amber-press">Talk to dispatch</a>
+      <section className="bg-amber pb-8">
+        <div className={`mx-auto max-w-7xl px-4 pt-10 pb-10 sm:px-8 sm:pt-14 sm:pb-12 ${business.heroPhoto ? 'grid items-center gap-x-12 gap-y-8 xl:grid-cols-[1fr_30rem]' : ''}`}>
+          <div>
+            <h1 className="display max-w-[17ch] text-[2.5rem] sm:text-6xl lg:text-[4.25rem]">The right machine for your site, without buying it</h1>
+            <p className="mt-5 max-w-[50ch] text-lg sm:text-xl">Inspected, insured and ready to work. Hire by the month and keep your money on the job.</p>
+            <p className="mt-2 max-w-[50ch] text-lg sm:text-xl">Based in Syokimau. You provide the licensed operator; we provide the machine.</p>
+            <div className="mt-7 flex flex-wrap gap-3">
+              <Link href="/fleet" className="btn btn-dark px-5 text-lg">View machines &amp; monthly rates</Link>
+              <SectionLink section="callback" className="btn border-ink px-5 text-lg hover:bg-amber-press">Talk to dispatch</SectionLink>
+            </div>
           </div>
-          <p className="mt-5">Looking around is free, and so is asking.</p>
+          {business.heroPhoto && (
+            // The address can be on any host, which next/image would reject.
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={business.heroPhoto} alt={`Machines from the ${business.name} yard`} className="aspect-[4/3] w-full max-w-xl bg-amber-press object-cover xl:max-w-none" />
+          )}
         </div>
         <Lineup />
       </section>
 
       <section id="why-us" className={section}>
-        <h2 className={`${heading} max-w-[22ch]`}>Hiring a machine should feel safe</h2>
+        <h2 className={`${heading} max-w-[26ch]`}>Know what is included before the machine reaches your site</h2>
         <ul className="mt-12 grid gap-x-14 gap-y-10 md:grid-cols-3">
           {REASONS.map(([title, text]) => (
             <li key={title} className="border-t-4 border-amber pt-5">
@@ -86,8 +94,7 @@ export default function Home() {
       <section id="how-it-works" className="bg-white">
         <div className={section}>
           <h2 className={heading}>How monthly hire works</h2>
-          <p className="mt-3 max-w-[55ch] text-lg text-muted">Five simple steps, and you can stop at any point before you pay.</p>
-          <ol className="mt-12 grid gap-x-10 gap-y-8 sm:grid-cols-2 lg:grid-cols-5 lg:gap-x-6">
+          <ol className="mt-10 grid gap-x-10 gap-y-8 sm:grid-cols-2 lg:grid-cols-5 lg:gap-x-6">
             {STEPS.map(([title, text], i) => (
               <li key={title} className="border-t-4 border-ink pt-4">
                 <h3 className="title text-lg">{i + 1}. {title}</h3>
@@ -120,12 +127,13 @@ export default function Home() {
         </div>
       </section>
 
-      <section id="talk" className="bg-amber">
+      <section id="callback">
         <div className={`${section} grid items-start gap-x-16 gap-y-10 lg:grid-cols-[1fr_30rem]`}>
           <div>
-            <h2 className="display max-w-[15ch] text-4xl sm:text-5xl">Not sure what you need? Let’s talk it through</h2>
-            <p className="mt-5 max-w-[46ch] text-lg">Tell us a little about the job and someone from dispatch will call you back. There is nothing to sign, nothing to pay and no pressure to book.</p>
-            <div className="mt-7 flex flex-wrap gap-3"><ContactButtons className="border-ink hover:bg-amber-press" /></div>
+            <h2 className={`${heading} max-w-[20ch]`}>Not sure which machine suits your site? Speak with dispatch.</h2>
+            <p className="mt-4 max-w-[46ch] text-lg text-muted">Tell us the work, the site and when you want to start. We will call you back and help you choose the machine and the number of months.</p>
+            {hasDirectLine && <div className="mt-7 flex flex-wrap gap-3"><ContactButtons className="border-ink bg-white hover:bg-fog" /></div>}
+            {business.hours && <p className="mt-4 text-muted">Dispatch hours: {business.hours}</p>}
           </div>
           <CallbackForm />
         </div>

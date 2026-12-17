@@ -114,7 +114,7 @@ export default function Fleet() {
               {items.map((item) => (
                 <tr key={item.id}>
                   <td><span className="font-semibold">{item.name}</span><br /><span className="plate mt-1 text-xs">{item.registrationOrAssetCode}</span> <span className="text-sm text-muted">{CATEGORIES[item.category]}</span></td>
-                  <td className="whitespace-nowrap"><span className="font-semibold">{kes(item.monthlyRateKes)}</span><br /><span className="text-sm text-muted">+ transport from {kes(item.estimatedMobilizationKes)}</span></td>
+                  <td className="whitespace-nowrap"><span className="font-semibold">{kes(item.monthlyRateKes)}</span><br /><span className="text-sm text-muted">+ one-way delivery from {kes(item.estimatedMobilizationKes)}</span></td>
                   <td data-label="Meter" className="whitespace-nowrap">{item.currentMeterReading === null ? <Dash /> : meter(item.currentMeterReading, item.meterUnit)}</td>
                   <td data-label="NTSA inspection" className="whitespace-nowrap"><Expiry value={item.inspectionExpiry} now={now} /></td>
                   <td data-label="Insurance" className="whitespace-nowrap"><Expiry value={item.insuranceExpiry} now={now} /></td>

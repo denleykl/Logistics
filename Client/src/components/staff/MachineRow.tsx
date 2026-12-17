@@ -122,10 +122,12 @@ interface Props {
   /** At the right of the row: an input, or a button. */
   control?: ReactNode
   selected?: boolean
+  /** What can be done with this machine now, directly under its row. */
+  children?: ReactNode
 }
 
 /** One machine on a booking, in two lines. Swap and Remove appear only while they are possible, and open under the row. */
-export default function MachineRow({ booking, item, now, onDone, onOpen, rate, control, selected = false }: Props) {
+export default function MachineRow({ booking, item, now, onDone, onOpen, rate, control, selected = false, children }: Props) {
   const [panel, setPanel] = useState<'swap' | 'remove' | null>(null)
   const { fleetItem: unit, lockedBy } = item
   const open = !['COMPLETED', 'REJECTED', 'CANCELLED'].includes(booking.status)
@@ -150,7 +152,7 @@ export default function MachineRow({ booking, item, now, onDone, onOpen, rate, c
           <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5"><span className="font-semibold">{unit.name}</span><span className="plate text-xs">{unit.registrationOrAssetCode}</span></p>
           <div className="tabular flex flex-wrap gap-x-4 text-sm text-muted">
             <p><State item={item} now={now} paid={onTheGround} /></p>
-            {rate ?? (!onTheGround && <p>{kes(item.monthlyRateSnapshot)}/month{item.mobilizationFee !== null && <> + {kes(item.mobilizationFee)} transport</>}</p>)}
+            {rate ?? (!onTheGround && <p>{kes(item.monthlyRateSnapshot)}/month{item.mobilizationFee !== null && <> + {kes(item.mobilizationFee)} delivery</>}</p>)}
             <Paid item={item} now={now} />
             {item.startMeterReading !== null && item.itemStatus !== 'ON_SITE' && <p>Meter {meter(item.startMeterReading, unit.meterUnit)} at delivery{item.endMeterReading !== null && <>, {meter(item.endMeterReading, unit.meterUnit)} at return</>}</p>}
           </div>
@@ -165,6 +167,7 @@ export default function MachineRow({ booking, item, now, onDone, onOpen, rate, c
       {open && paperwork(item, now).map((p) => <p key={p.text} className={`mt-1 text-sm font-semibold ${p.expired ? 'text-red' : 'text-amber-text'}`}>{p.text}</p>)}
       {panel === 'swap' && canSwap && <SwapPanel booking={booking} item={item} onDone={done} onCancel={close} />}
       {panel === 'remove' && canRemove && <RemovePanel booking={booking} item={item} onDone={done} onCancel={close} />}
+      {children}
     </li>
   )
 }

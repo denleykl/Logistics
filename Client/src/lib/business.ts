@@ -13,6 +13,7 @@ export const business = {
   email: '', // 'hire@yourcompany.co.ke'
   yard: 'Syokimau, Mombasa Road, Nairobi',
   hours: '', // 'Monday to Saturday, 7am to 6pm'
+  heroPhoto: '', // A photo of your own machines or yard, at least 1200 px wide. Until then the drawings stand alone.
   mapUrl: '', // Google Maps > your yard > Share > Copy link
 }
 
@@ -23,4 +24,5 @@ export const phoneLink = business.phone ? `tel:+${international(business.phone)}
 export const whatsappLink = business.whatsapp
   ? `https://wa.me/${international(business.whatsapp)}?text=${encodeURIComponent('Hello, I would like to ask about hiring a machine.')}`
   : null
+export const hasDirectLine = Boolean(phoneLink || whatsappLink)
 export const hasContact = Boolean(business.phone || business.whatsapp || business.email)

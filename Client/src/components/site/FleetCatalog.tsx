@@ -1,22 +1,24 @@
 'use client'
 
-import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { useState } from 'react'
-import Machine from '@/components/ui/Machine'
 import { Pill } from '@/components/ui/StatusPill'
-import { CATEGORIES, kes } from '@/lib/format'
+import { CATEGORIES, deliveryLabel, kes } from '@/lib/format'
 import { quoteList, useQuoteList } from '@/lib/quote-list'
 import type { CatalogItem, FleetCategory, Terms } from '@/lib/types'
+import MachinePhoto from './MachinePhoto'
 import QuoteDialog from './QuoteDialog'
+import SectionLink from './SectionLink'
 
 export default function FleetCatalog({ items, terms }: { items: CatalogItem[]; terms: Terms }) {
   const router = useRouter()
   const pathname = usePathname()
-  // The type lives in the address, so the homepage, an advert or a WhatsApp message can link straight to it.
-  const type = useSearchParams().get('type')
-  const category = type && type in CATEGORIES ? (type as FleetCategory) : null
-  const setCategory = (next: FleetCategory | null) => window.history.replaceState(null, '', next ? `${pathname}?type=${next}` : pathname)
+  // The category lives in the address, so the homepage, an advert or a WhatsApp message can link straight to it.
+  // Links shared before it was renamed use ?type=.
+  const search = useSearchParams()
+  const wanted = search.get('category') ?? search.get('type')
+  const category = wanted && wanted in CATEGORIES ? (wanted as FleetCategory) : null
+  const setCategory = (next: FleetCategory | null) => window.history.replaceState(null, '', next ? `${pathname}?category=${next}` : pathname)
   const [showLeased, setShowLeased] = useState(false)
   const [quoting, setQuoting] = useState(false)
   // A machine someone else has reserved since it was picked simply drops off the list.
@@ -40,7 +42,7 @@ export default function FleetCatalog({ items, terms }: { items: CatalogItem[]; t
         {leased > 0 && (
           <label className="flex items-center gap-2.5 font-medium">
             <input type="checkbox" checked={showLeased} onChange={(e) => setShowLeased(e.target.checked)} className="size-5 accent-ink" />
-            Show {leased} currently leased
+            Include currently hired machines ({leased})
           </label>
         )}
       </div>
@@ -48,7 +50,7 @@ export default function FleetCatalog({ items, terms }: { items: CatalogItem[]; t
       {visible.length === 0 ? (
         <div className="mt-8 bg-fog px-6 py-12 text-center">
           <p className="title text-xl">{category ? `All our ${CATEGORIES[category].toLowerCase()} are out working right now` : 'All our machines are out working right now'}</p>
-          <p className="mt-2 text-muted">Each one comes back here once it is home and inspected. <Link href="/#talk" className="link font-semibold text-ink">Ask us when one is due</Link></p>
+          <p className="mt-2 text-muted">Each one comes back here once it is home and inspected. <SectionLink section="callback" className="link font-semibold text-ink">Ask us when one is due</SectionLink></p>
         </div>
       ) : (
         <ul className="mt-8 grid gap-6 sm:grid-cols-2 xl:grid-cols-3">
@@ -57,16 +59,10 @@ export default function FleetCatalog({ items, terms }: { items: CatalogItem[]; t
             const onList = picked.includes(item)
             return (
               <li key={item.id} className="flex flex-col bg-white">
-                <div className="relative flex h-52 items-end justify-center overflow-hidden border-b-4 border-ink bg-fog px-6">
-                  {item.imageUrl ? (
-                    // Staff can paste a photo address from any host, which next/image would reject.
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img src={item.imageUrl} alt={item.name} loading="lazy" className={`absolute inset-0 size-full object-cover ${available ? '' : 'grayscale'}`} />
-                  ) : (
-                    <Machine category={item.category} className={`max-h-40 w-full ${available ? 'machine-on-fog' : 'machine-idle'}`} />
-                  )}
+                <div className="relative">
+                  <MachinePhoto item={item} />
                   <span className="absolute top-3 left-3">
-                    <Pill className={available ? 'border-emerald bg-emerald text-white' : 'border-muted bg-white text-muted'}>{available ? 'Available' : 'Currently leased'}</Pill>
+                    <Pill className={available ? 'border-emerald bg-emerald text-white' : 'border-muted bg-white text-muted'}>{available ? 'Available' : 'Currently hired'}</Pill>
                   </span>
                 </div>
                 <div className="flex grow flex-col p-5">
@@ -74,7 +70,9 @@ export default function FleetCatalog({ items, terms }: { items: CatalogItem[]; t
                     <h3 className="title text-xl">{item.name}</h3>
                     <span className="plate mt-0.5 text-sm">{item.registrationOrAssetCode}</span>
                   </div>
-                  <dl className="mt-4 grid grid-cols-2 gap-x-5 gap-y-2 text-[0.9375rem]">
+                  <p className="tabular mt-2"><span className="title text-2xl">{kes(item.monthlyRateKes)}</span> <span className="text-muted">a month, before VAT</span></p>
+                  {item.estimatedMobilizationKes > 0 && <p className="tabular text-[0.9375rem]">{deliveryLabel(item.category)} from {kes(item.estimatedMobilizationKes)}</p>}
+                  <dl className="mt-4 grid grid-cols-2 border-t border-line pt-4 gap-x-5 gap-y-2 text-[0.9375rem]">
                     {Object.entries(item.specs).map(([label, value]) => (
                       <div key={label}>
                         <dt className="text-sm text-muted">{label}</dt>
@@ -82,11 +80,9 @@ export default function FleetCatalog({ items, terms }: { items: CatalogItem[]; t
                       </div>
                     ))}
                   </dl>
-                  <div className="mt-auto pt-6">
-                    <p className="tabular"><span className="title text-2xl">{kes(item.monthlyRateKes)}</span> <span className="text-muted">a month</span></p>
-                    {item.estimatedMobilizationKes > 0 && <p className="tabular text-[0.9375rem] text-muted">Transport to site from {kes(item.estimatedMobilizationKes)}</p>}
+                  <div className="mt-auto pt-5">
                     {available ? (
-                      <div className="mt-4 grid grid-cols-[1fr_auto] gap-2">
+                      <div className="grid grid-cols-[1fr_auto] gap-2">
                         <button type="button" onClick={() => {
                           quoteList.add(item.id)
                           setQuoting(true)
@@ -94,7 +90,7 @@ export default function FleetCatalog({ items, terms }: { items: CatalogItem[]; t
                         <button type="button" aria-pressed={onList} onClick={() => (onList ? quoteList.remove(item.id) : quoteList.add(item.id))} className={`btn w-32 px-2 ${onList ? 'btn-dark' : 'btn-plain'}`}>{onList ? 'On your list' : 'Add to list'}<span className="sr-only">: {item.name}, {item.registrationOrAssetCode}</span></button>
                       </div>
                     ) : (
-                      <p className="mt-4 flex min-h-11 items-center justify-center bg-fog font-semibold text-muted">On lease</p>
+                      <p className="flex min-h-11 items-center justify-center bg-fog font-semibold text-muted">On hire</p>
                     )}
                   </div>
                 </div>

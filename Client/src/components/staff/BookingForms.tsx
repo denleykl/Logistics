@@ -1,6 +1,6 @@
 'use client'
 
-import { useId, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { DialogFooter } from '@/components/ui/Dialog'
 import Field from '@/components/ui/Field'
 import Notice from '@/components/ui/Notice'
@@ -138,12 +138,12 @@ export function QuoteForm({ booking: b, now, onOpen, onDone, secondary }: Primar
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-t border-line pt-3">
         <label className="flex items-center gap-3 font-medium"><input type="checkbox" checked={applyVat} onChange={(e) => setApplyVat(e.target.checked)} className="size-5 accent-ink" />Add 16% VAT</label>
         <dl className="tabular flex flex-wrap gap-x-5 gap-y-1 text-sm">
-          {([['Rental', sums.rental], ['Transport', sums.transport], ...(applyVat ? [['VAT', sums.vat]] : []), ['Total', sums.total]] as [string, number][]).map(([label, value]) => (
+          {([['Rental', sums.rental], ['One-way delivery', sums.transport], ...(applyVat ? [['VAT', sums.vat]] : []), ['Total', sums.total]] as [string, number][]).map(([label, value]) => (
             <div key={label}><dt className="text-muted">{label}</dt><dd className={label === 'Total' ? 'font-bold' : 'font-semibold'}>{kes(value)}</dd></div>
           ))}
         </dl>
       </div>
-      <p className="tabular text-sm text-muted">The client pays {kes(sums.upfront)} before delivery: the first month{b.items.length > 1 ? ' and transport for every machine' : ' plus transport'}.</p>
+      <p className="tabular text-sm text-muted">The client pays {kes(sums.upfront)} before delivery: the first month{b.items.length > 1 ? ' and one-way delivery for every machine' : ' plus one-way delivery'}. Quote return collection separately.</p>
     </ActionForm>
   )
 }
@@ -374,10 +374,10 @@ export function ResolveForm({ booking: b, item, onDone, secondary }: MachineForm
       await onDone()
     }}>
       <div role="group" aria-label="How was it solved?" className="flex flex-wrap gap-2">{choice(!replacing, () => setReplacing(false), 'Repaired')}{choice(replacing, () => setReplacing(true), 'Replaced with another machine')}</div>
-      <div className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
+      <div className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-[9.5rem_1fr_1.3fr]">
         <Field label="Working again on" error={fieldErrors.resolvedOn}><input type="date" min={isoDay(open.reportedAt)} max={today} value={resolvedOn} onChange={(e) => setResolvedOn(e.target.value)} /></Field>
         <Field label="Make up lost days?" error={fieldErrors.lessorFault}><select value={owed} onChange={(e) => setOwed(e.target.value)}>{OWED}</select></Field>
-        {owed === 'yes' && <Field label="How?" className="col-span-2 sm:col-span-1"><select value={compensation} onChange={(e) => setCompensation(e.target.value)}><option value="EXTEND_END_DATE">Add days to the lease</option><option value="INVOICE_CREDIT">Credit the bill</option></select></Field>}
+        {owed === 'yes' && <Field label="How?" className="col-span-2 sm:col-span-1"><select className="pr-5" value={compensation} onChange={(e) => setCompensation(e.target.value)}><option value="EXTEND_END_DATE">Add days to the lease</option><option value="INVOICE_CREDIT">Credit the bill</option></select></Field>}
       </div>
       {replacing && (
         <div className="space-y-3 border-t border-line pt-4">
@@ -440,26 +440,30 @@ export function FieldWork({ booking: b, now, onOpen, onDone, secondary }: Primar
   const [chosen, setChosen] = useState<string | null>(null)
   const current = b.items.find((i) => i.id === chosen && (i.itemStatus === 'RESERVED' || i.itemStatus === 'ON_SITE')) ?? nextMachine(b.items)
   const several = b.items.length > 1
+  // Opening one machine closes another, which can move its row. Keep the one just picked in sight.
+  const list = useRef<HTMLUListElement>(null)
+  useEffect(() => {
+    if (chosen) list.current?.querySelector('[data-open]')?.closest('li')?.scrollIntoView({ block: 'nearest' })
+  }, [chosen])
   return (
-    <div className="space-y-4">
-      <ul>
-        {b.items.map((item) => {
-          const todo = item.itemStatus === 'RESERVED' ? 'Hand over' : item.itemStatus === 'ON_SITE' ? 'Manage' : null
-          const selected = several && item === current
-          return (
-            <MachineRow key={item.id} booking={b} item={item} now={now} onOpen={onOpen} onDone={onDone} selected={selected} control={
-              todo && several && <button type="button" aria-pressed={selected} onClick={() => setChosen(item.id)} className="btn btn-plain btn-sm flex-none aria-pressed:border-ink">{todo}<span className="sr-only"> {item.fleetItem.registrationOrAssetCode}</span></button>
-            } />
-          )
-        })}
-      </ul>
-      {current && (
-        // Starts afresh when the machine, or what happened to it, changes.
-        <div key={`${current.id}-${current.itemStatus}-${current.endDate}-${current.breakdowns.filter((log) => log.resolvedAt).length}/${current.breakdowns.length}`} className="border-t border-line pt-4">
-          {current.itemStatus === 'RESERVED' ? <HandoverForm booking={b} item={current} onDone={onDone} secondary={secondary} /> : <OnSiteActions booking={b} item={current} onDone={onDone} secondary={secondary} />}
-        </div>
-      )}
-    </div>
+    <ul ref={list}>
+      {b.items.map((item) => {
+        const todo = item.itemStatus === 'RESERVED' ? 'Hand over' : item.itemStatus === 'ON_SITE' ? 'Manage' : null
+        const open = item === current
+        return (
+          <MachineRow key={item.id} booking={b} item={item} now={now} onOpen={onOpen} onDone={onDone} selected={several && open} control={
+            todo && several && <button type="button" aria-pressed={open} onClick={() => setChosen(item.id)} className="btn btn-plain btn-sm flex-none aria-pressed:border-ink">{todo}<span className="sr-only"> {item.fleetItem.registrationOrAssetCode}</span></button>
+          }>
+            {open && (
+              // Starts afresh when the machine, or what happened to it, changes.
+              <div data-open key={`${item.id}-${item.itemStatus}-${item.endDate}-${item.breakdowns.filter((log) => log.resolvedAt).length}/${item.breakdowns.length}`} className="pt-3 pb-1">
+                {item.itemStatus === 'RESERVED' ? <HandoverForm booking={b} item={item} onDone={onDone} secondary={secondary} /> : <OnSiteActions booking={b} item={item} onDone={onDone} secondary={secondary} />}
+              </div>
+            )}
+          </MachineRow>
+        )
+      })}
+    </ul>
   )
 }
 
