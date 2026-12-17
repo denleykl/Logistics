@@ -96,7 +96,7 @@ export default function QuoteDialog({ machines, terms, onClose }: Props) {
   const [first] = machines
   const firstDates = datesOf(first.id)
   const canCopyDates = several && firstDates.startDate && machines.some((m) => datesOf(m.id).startDate !== firstDates.startDate || datesOf(m.id).durationMonths !== firstDates.durationMonths)
-  const estimate = previewQuote(machines.map((m) => ({ monthlyRate: m.monthlyRateKes, months: datesOf(m.id).durationMonths, mobilizationFee: m.estimatedMobilizationKes })), false)
+  const estimate = previewQuote(machines.map((m) => ({ monthlyRate: m.monthlyRateKes, months: datesOf(m.id).durationMonths, mobilizationFee: m.estimatedMobilizationKes })), null)
   const transportKnown = machines.every((m) => m.estimatedMobilizationKes > 0)
 
   return (

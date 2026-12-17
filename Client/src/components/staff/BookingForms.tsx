@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } fr
 import { DialogFooter } from '@/components/ui/Dialog'
 import Field from '@/components/ui/Field'
 import Notice from '@/components/ui/Notice'
-import { BREAKDOWNS, date, days, daysBetween, isoDay, kes, meter, months } from '@/lib/format'
+import { BREAKDOWNS, capitalise, date, days, daysBetween, isoDay, kes, meter, months, percent } from '@/lib/format'
 import { previewQuote } from '@/lib/pricing'
 import { staffSend } from '@/lib/request'
 import type { BookingDetail, BookingItem, BreakdownCategory, Condition, MeterUnit } from '@/lib/types'
@@ -86,7 +86,14 @@ export function QuoteForm({ booking: b, now, onOpen, onDone, secondary }: Primar
     const type = (change: { transport?: string; rate?: string }) => setTyped((t) => ({ ...t, [key]: { ...t[key], ...change } }))
     return { item, transport, rate, type, mobilizationFee: parseNumber(transport), monthlyRate: rate === undefined ? item.monthlyRateSnapshot : parseNumber(rate) }
   })
-  const sums = previewQuote(lines.map((l) => ({ monthlyRate: l.monthlyRate || 0, months: l.item.durationMonths, mobilizationFee: l.mobilizationFee || 0 })), applyVat)
+  // A quote keeps the rules it was sent under. Sending it again takes today's, so say what that changes.
+  const { currentRules: rules } = b
+  const changes = !revising ? [] : [
+    b.vatRate !== null && b.vatRate !== rules.vatRate && `VAT becomes ${percent(rules.vatRate)} instead of ${percent(b.vatRate)}.`,
+    b.deliveryBasis !== rules.deliveryBasis && `The delivery price is described as ${rules.deliveryTerm}.`,
+    b.breakdownCreditDivisor !== rules.breakdownCreditDivisor && `A lost day is credited at 1/${rules.breakdownCreditDivisor} of the monthly rate instead of 1/${b.breakdownCreditDivisor}.`,
+  ].filter(Boolean)
+  const sums = previewQuote(lines.map((l) => ({ monthlyRate: l.monthlyRate || 0, months: l.item.durationMonths, mobilizationFee: l.mobilizationFee || 0 })), applyVat ? rules.vatRate : null)
 
   return (
     <ActionForm
@@ -101,6 +108,7 @@ export function QuoteForm({ booking: b, now, onOpen, onDone, secondary }: Primar
         await onDone()
       }}
     >
+      {changes.length > 0 && <Notice tone="warning">The rules have changed since this quote went out. If you send it again: {changes.join(' ')}</Notice>}
       <p aria-hidden="true" className="!mb-0 hidden justify-end gap-4 text-sm font-semibold sm:flex"><span className="w-36">Mobilization (KES)</span><span className="w-14" /></p>
       <ul>
         {lines.map(({ item, transport, rate, type }, i) => {
@@ -136,14 +144,14 @@ export function QuoteForm({ booking: b, now, onOpen, onDone, secondary }: Primar
         })}
       </ul>
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-t border-line pt-3">
-        <label className="flex items-center gap-3 font-medium"><input type="checkbox" checked={applyVat} onChange={(e) => setApplyVat(e.target.checked)} className="size-5 accent-ink" />Add 16% VAT</label>
+        <label className="flex items-center gap-3 font-medium"><input type="checkbox" checked={applyVat} onChange={(e) => setApplyVat(e.target.checked)} className="size-5 accent-ink" />Add {percent(rules.vatRate)} VAT</label>
         <dl className="tabular flex flex-wrap gap-x-5 gap-y-1 text-sm">
-          {([['Rental', sums.rental], ['One-way delivery', sums.transport], ...(applyVat ? [['VAT', sums.vat]] : []), ['Total', sums.total]] as [string, number][]).map(([label, value]) => (
+          {([['Rental', sums.rental], [capitalise(rules.deliveryTerm), sums.transport], ...(applyVat ? [['VAT', sums.vat]] : []), ['Total', sums.total]] as [string, number][]).map(([label, value]) => (
             <div key={label}><dt className="text-muted">{label}</dt><dd className={label === 'Total' ? 'font-bold' : 'font-semibold'}>{kes(value)}</dd></div>
           ))}
         </dl>
       </div>
-      <p className="tabular text-sm text-muted">The client pays {kes(sums.upfront)} before delivery: the first month{b.items.length > 1 ? ' and one-way delivery for every machine' : ' plus one-way delivery'}. Quote return collection separately.</p>
+      <p className="tabular text-sm text-muted">The client pays {kes(sums.upfront)} before delivery: the first month{b.items.length > 1 ? ` and ${rules.deliveryTerm} for every machine` : ` plus ${rules.deliveryTerm}`}.{rules.deliveryBasis === 'ONE_WAY' && ' Quote return collection separately.'}</p>
     </ActionForm>
   )
 }
@@ -296,7 +304,7 @@ export function ReturnForm({ booking: b, item, onDone, secondary }: MachineFormP
 export function ExtendForm({ booking: b, item, onDone, secondary }: MachineFormProps) {
   const action = useAction()
   const [count, setCount] = useState(1)
-  const cost = previewQuote([{ monthlyRate: item.monthlyRateSnapshot, months: count, mobilizationFee: 0 }], b.vatEnabled).total
+  const cost = previewQuote([{ monthlyRate: item.monthlyRateSnapshot, months: count, mobilizationFee: 0 }], b.vatRate).total
   return (
     <ActionForm title={`Extend the ${item.fleetItem.name}`} submit="Extend lease" busyLabel="Extending…" action={action} summary={`+ ${kes(cost)}`} secondary={secondary} onSubmit={async () => {
       await staffSend(`bookings/${b.id}/items/${item.id}/extend`, 'POST', { months: count, endDate: item.endDate })
@@ -361,7 +369,7 @@ export function ResolveForm({ booking: b, item, onDone, secondary }: MachineForm
   const set = (name: string, value: string) => setValues((v) => ({ ...v, [name]: value }))
 
   const lost = Math.max(1, resolvedOn ? daysBetween(open.reportedAt, resolvedOn) : 1)
-  const credit = Math.round((item.monthlyRateSnapshot / 30) * lost)
+  const credit = Math.round((item.monthlyRateSnapshot / b.breakdownCreditDivisor!) * lost)
   const choice = (on: boolean, pick: () => void, text: string) => <button type="button" aria-pressed={on} onClick={pick} className="btn btn-plain btn-sm aria-pressed:border-ink">{text}</button>
 
   return (

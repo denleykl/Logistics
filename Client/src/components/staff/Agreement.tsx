@@ -30,7 +30,7 @@ export default function Agreement() {
       {isDraft ? (
         <Notice tone="warning" className="mb-6">
           <strong>Draft for advocate review. Not in force.</strong> Clients still see and accept version {live}.
-          <span className="print:hidden"> Print this page for your advocate. When the wording is approved, set <code className="font-semibold">TERMS_VERSION=&quot;{newest.version}&quot;</code> in <code className="font-semibold">Server/.env</code> and restart the server.</span>
+          <span className="print:hidden"> Print this page for your advocate. To change the wording, edit <code className="font-semibold">Server/content/agreements/{newest.version}.md</code> and refresh. When it is approved, set <code className="font-semibold">TERMS_VERSION=&quot;{newest.version}&quot;</code> in <code className="font-semibold">Server/.env</code> and restart the server. That locks this wording for good, and later changes need a new version.</span>
         </Notice>
       ) : <Notice tone="success" className="mb-6">This version is live. New clients accept it when they ask for a quote.</Notice>}
       <div className="bg-white p-5 sm:p-8 print:p-0">

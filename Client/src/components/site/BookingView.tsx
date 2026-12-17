@@ -4,7 +4,7 @@ import { Facts, Ledger, LedgerRow } from '@/components/ui/Ledger'
 import Machine from '@/components/ui/Machine'
 import Notice from '@/components/ui/Notice'
 import StatusPill from '@/components/ui/StatusPill'
-import { clientNames, date, dateTime, deliveryLabel, kes, meter, months } from '@/lib/format'
+import { capitalise, clientNames, date, dateTime, kes, meter, months, percent } from '@/lib/format'
 import type { FullBooking, LimitedBooking, NextPayment, PaymentInstructions, TrackedBooking, TrackedMachine } from '@/lib/types'
 import BookingDocument, { documentName } from './BookingDocument'
 import BookingProgress from './BookingProgress'
@@ -84,12 +84,12 @@ function Machines({ machines }: { machines: TrackedMachine[] }) {
   )
 }
 
-function HowToPay({ pay, due, next, reserved, several }: { pay: PaymentInstructions; due: number; next: NextPayment | null; reserved: boolean; several: boolean }) {
+function HowToPay({ pay, due, delivery, next, reserved, several }: { pay: PaymentInstructions; due: number; delivery: string; next: NextPayment | null; reserved: boolean; several: boolean }) {
   const { phone, email } = pay.contact
   return (
     <section className="bg-white p-5 sm:p-7">
       <h2 className="title text-xl">How to pay</h2>
-      {due > 0 && <p className="mt-1 text-muted">Pay <strong className="tabular text-ink">{kes(due)}</strong> (first month plus one-way delivery{several && ', for all your machines together'}) before delivery.{!reserved && ` To keep your money safe, please pay only after we confirm that ${several ? 'your machines are' : 'the machine is'} reserved for you.`}</p>}
+      {due > 0 && <p className="mt-1 text-muted">Pay <strong className="tabular text-ink">{kes(due)}</strong> (first month plus {delivery}{several && ', for all your machines together'}) before delivery.{!reserved && ` To keep your money safe, please pay only after we confirm that ${several ? 'your machines are' : 'the machine is'} reserved for you.`}</p>}
       {next && <p className="mt-1 text-muted">{next.late ? 'Due since' : 'Your next payment is due by'} {date(next.dueDate)}: <strong className="tabular text-ink">{kes(next.amountKes)}</strong>.</p>}
       {!pay.mpesa && !pay.bank && (
         <Notice className="mt-4" tone="warning">
@@ -165,16 +165,16 @@ function Full({ booking: b }: { booking: FullBooking }) {
             {b.machines.map((m) => (
               <Fragment key={m.id}>
                 <LedgerRow label={<>{several && <span className="block font-semibold text-ink">{m.name}</span>}{months(m.durationMonths)} × {kes(m.monthlyRate)}</>} value={kes(m.monthlyRate * m.durationMonths)} />
-                {several && m.mobilizationFee !== null && <LedgerRow label={`${deliveryLabel(m.category)}, ${m.registrationOrAssetCode}`} value={kes(m.mobilizationFee)} />}
+                {several && m.mobilizationFee !== null && <LedgerRow label={`${m.deliveryLabel}, ${m.registrationOrAssetCode}`} value={kes(m.mobilizationFee)} />}
               </Fragment>
             ))}
-            {(!several || !b.quote) && <LedgerRow label={`${several ? 'One-way delivery' : deliveryLabel(b.machines[0].category)} to your site`} value={b.quote ? kes(b.quote.mobilization) : 'To be confirmed'} />}
+            {(!several || !b.quote) && <LedgerRow label={`${several ? capitalise(b.delivery.term) : b.machines[0].deliveryLabel} to your site`} value={b.quote ? kes(b.quote.mobilization) : 'To be confirmed'} />}
             {b.quote && b.quote.replacementTransport > 0 && <LedgerRow label="Transport for a replacement machine" value={kes(b.quote.replacementTransport)} />}
             {b.quote && b.quote.credits > 0 && <LedgerRow label="Credit for days lost to breakdowns" value={`−\u00a0${kes(b.quote.credits)}`} />}
-            {b.quote && <LedgerRow label="VAT (16%)" value={b.quote.vatAmount === null ? 'Not applied' : kes(b.quote.vatAmount)} />}
+            {b.quote && <LedgerRow label={b.quote.vatRate === null ? 'VAT' : `VAT (${percent(b.quote.vatRate)})`} value={b.quote.vatAmount === null ? 'Not applied' : kes(b.quote.vatAmount)} />}
             {b.quote && <LedgerRow strong label="Total" value={kes(b.quote.total)} />}
           </Ledger>
-          {!closed && b.status !== 'COMPLETED' && <p className="mt-2 text-sm text-muted">Return collection at the end of the hire is quoted separately.</p>}
+          {!closed && b.status !== 'COMPLETED' && b.delivery.note && <p className="mt-2 text-sm text-muted">{b.delivery.note}</p>}
           {b.payments.length > 0 && b.quote && (
             <>
               <h3 className="mt-6 font-bold">Payments received</h3>
@@ -187,12 +187,16 @@ function Full({ booking: b }: { booking: FullBooking }) {
         </section>
       </div>
 
-      {b.paymentInstructions && b.quote && balance > 0 && <HowToPay pay={b.paymentInstructions} due={b.nextPayment ? 0 : Math.max(0, b.quote.upfrontDue - b.amountPaid)} next={b.nextPayment} reserved={b.status !== 'QUOTED'} several={several} />}
+      {b.paymentInstructions && b.quote && balance > 0 && <HowToPay pay={b.paymentInstructions} delivery={b.delivery.term} due={b.nextPayment ? 0 : Math.max(0, b.quote.upfrontDue - b.amountPaid)} next={b.nextPayment} reserved={b.status !== 'QUOTED'} several={several} />}
 
       <details className="group bg-white p-5 sm:p-7" open={b.status === 'QUOTED'}>
         <summary className="title text-xl">Dry-Lease Agreement</summary>
-        {b.termsAcceptedAt && <p className="mt-2 text-emerald">You accepted these terms on {dateTime(b.termsAcceptedAt)}.</p>}
-        <div className="mt-5"><TermsDocument terms={b.terms} headingLevel="h3" /></div>
+        {b.termsAcceptedAt && <p className="mt-2 text-emerald">You accepted {b.terms ? 'these terms' : 'our agreement'} on {dateTime(b.termsAcceptedAt)}.</p>}
+        {b.terms ? <div className="mt-5"><TermsDocument terms={b.terms} headingLevel="h3" /></div> : (
+          <Notice className="mt-5" tone="warning">
+            {b.termsVersion ? `The text of the agreement on this booking, version ${b.termsVersion}, is not available here.` : 'No agreement version is recorded for this booking, so we cannot show its text here.'} Please ask us for a copy. The terms on our website today may be different.
+          </Notice>
+        )}
       </details>
     </div>
   )

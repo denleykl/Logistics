@@ -24,7 +24,7 @@ export default function ClientStrip({ booking: b }: { booking: BookingDetail }) 
           ['Email', <a key="email" className="link" href={`mailto:${b.clientEmail}`}>{b.clientEmail}</a>],
           ['KRA PIN', b.kraPin ?? <Dash />],
           ['Requested', dateTime(b.createdAt)],
-          ['Terms accepted', b.termsAcceptedAt ? `${dateTime(b.termsAcceptedAt)} (${b.termsVersion})` : <Dash />],
+          ['Terms accepted', b.termsAcceptedAt ? `${dateTime(b.termsAcceptedAt)} (${b.termsVersion ?? 'version not recorded'})` : <Dash />],
         ]} />
       )}
     </div>

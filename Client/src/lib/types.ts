@@ -81,6 +81,8 @@ export interface TrackedMachine {
   earlierUnits: { name: string; registrationOrAssetCode: string; from: string; to: string }[]
   monthlyRate: number
   mobilizationFee: number | null
+  /** What that fee was quoted to cover: "One-way low-bed delivery". */
+  deliveryLabel: string
   startMeterReading: number | null
   endMeterReading: number | null
 }
@@ -93,12 +95,16 @@ export interface FullBooking extends TrackedBase {
   quotedAt: string | null
   holdExpiresAt: string | null
   closureReason: string | null
-  quote: { rental: number; mobilization: number; credits: number; replacementTransport: number; vatAmount: number | null; total: number; upfrontDue: number } | null
+  quote: { rental: number; mobilization: number; credits: number; replacementTransport: number; vatRate: number | null; vatAmount: number | null; total: number; upfrontDue: number } | null
   amountPaid: number
   payments: { reference: string; amountKes: number; date: string }[]
   nextPayment: NextPayment | null
   paymentInstructions: PaymentInstructions | null
-  terms: Terms
+  /** What delivery covers on this booking, as quoted, and what it does not. */
+  delivery: { term: string; note: string | null }
+  termsVersion: string | null
+  /** Null when the version this client accepted is not on record. Never show another one instead. */
+  terms: Terms | null
   termsAcceptedAt: string | null
 }
 export type TrackedBooking = LimitedBooking | FullBooking
@@ -206,6 +212,10 @@ export interface BookingDetail extends Omit<BookingRow, 'items'> {
   clientEmail: string
   clientPhone: string | null
   vatEnabled: boolean
+  /** The rules this booking was quoted under. They stay as they were when the quote was sent. */
+  vatRate: number | null
+  deliveryBasis: 'ONE_WAY' | 'ROUND_TRIP' | null
+  breakdownCreditDivisor: number | null
   vatAmount: number | null
   termsAcceptedAt: string | null
   termsVersion: string | null
@@ -219,6 +229,8 @@ export interface BookingDetail extends Omit<BookingRow, 'items'> {
   /** Machines were swapped or removed after the quote went out. */
   changedSinceQuote: boolean
   trackingKey: string
+  /** Today's rules, which sending the quote now would fix on this booking. */
+  currentRules: { vatRate: number; deliveryBasis: 'ONE_WAY' | 'ROUND_TRIP'; deliveryTerm: string; breakdownCreditDivisor: number }
   nextStatuses: BookingStatus[]
 }
 
