@@ -14,8 +14,33 @@ const reason = (label: string) => text(label, 500, 3)
 /** P for companies, A for individuals, then 9 digits and a check letter. */
 export const KRA_PIN = /^[AP]\d{9}[A-Z]$/
 
+const startDate = z.string({ error: 'Choose a start date.' }).transform((value, ctx) => {
+  const date = parseNairobiDay(value)
+  const today = parseNairobiDay(nairobiDay())!
+  if (!date) ctx.addIssue({ code: 'custom', message: 'Choose a start date.' })
+  else if (date < today) ctx.addIssue({ code: 'custom', message: 'The start date cannot be in the past.' })
+  else if (date > addMonths(today, 12)) ctx.addIssue({ code: 'custom', message: 'Choose a start date within the next 12 months.' })
+  else return date
+  return z.NEVER
+})
+
+export const MAX_MACHINES = 10
+const id = (message: string) => z.string({ error: message }).min(1, message).max(60)
+
 export const quoteRequestSchema = z.object({
-  fleetItemId: z.string({ error: 'Choose a machine.' }).min(1, 'Choose a machine.').max(60),
+  /** Each machine has its own dates. The contact details are given once. */
+  items: z
+    .array(
+      z.object({
+        fleetItemId: id('Choose a machine.'),
+        startDate,
+        durationMonths: z.number({ error: 'Choose a lease duration.' }).int('Use whole months.').min(1, 'The minimum lease is 1 month.').max(36, 'For leases over 36 months, please contact us.'),
+      }),
+      { error: 'Choose at least one machine.' },
+    )
+    .min(1, 'Choose at least one machine.')
+    .max(MAX_MACHINES, `For more than ${MAX_MACHINES} machines, please contact us and we will plan it with you.`)
+    .refine((items) => new Set(items.map((i) => i.fleetItemId)).size === items.length, 'The same machine is listed twice.'),
   clientName: text('Your name', 120),
   companyName: text('Company name', 160),
   kraPin: z.string({ error: 'KRA PIN is required.' }).transform((v) => v.replace(/\s/g, '').toUpperCase()).refine((v) => KRA_PIN.test(v), 'Enter a valid KRA PIN, like P051234567X.'),
@@ -27,16 +52,6 @@ export const quoteRequestSchema = z.object({
     return z.NEVER
   }),
   siteLocation: text('Delivery site', 200, 3),
-  durationMonths: z.number({ error: 'Choose a lease duration.' }).int('Use whole months.').min(1, 'The minimum lease is 1 month.').max(36, 'For leases over 36 months, please contact us.'),
-  startDate: z.string({ error: 'Choose a start date.' }).transform((value, ctx) => {
-    const date = parseNairobiDay(value)
-    const today = parseNairobiDay(nairobiDay())!
-    if (!date) ctx.addIssue({ code: 'custom', message: 'Choose a start date.' })
-    else if (date < today) ctx.addIssue({ code: 'custom', message: 'The start date cannot be in the past.' })
-    else if (date > addMonths(today, 12)) ctx.addIssue({ code: 'custom', message: 'Choose a start date within the next 12 months.' })
-    else return date
-    return z.NEVER
-  }),
   termsAccepted: z.literal(true, { error: 'You must accept the Dry-Lease Terms & Conditions.' }),
   termsVersion: z.string({ error: 'Terms version is missing. Reload the page.' }).max(40),
 })
@@ -62,11 +77,11 @@ export const loginSchema = z.object({
 })
 
 export const sendQuoteSchema = z.object({
-  mobilizationFee: kes('Mobilization fee'),
+  items: z.array(z.object({ id: id('Reload the booking.'), mobilizationFee: kes('Mobilization fee'), monthlyRate: kes('Monthly rate', 1).optional() })).min(1, 'Reload the booking.'),
   applyVat: z.boolean().default(false),
-  monthlyRate: kes('Monthly rate', 1).optional(),
-  staffNotes: optionalText(2000),
 })
+export const swapSchema = z.object({ fleetItemId: id('Choose a machine.') })
+export const removeSchema = z.object({ reason: optionalText(500) })
 
 const cleanReference = (v: string) => v.replace(/\s/g, '').toUpperCase()
 export const paymentSchema = z
@@ -85,21 +100,28 @@ export const paymentSchema = z
     })
   })
 
-export const activateSchema = z.object({
+/** The same checks at delivery and at return, so the two can be compared. */
+const condition = {
+  fuel: z.enum(['Empty', '1/4', '1/2', '3/4', 'Full'], { error: 'Choose the fuel level.' }),
+  tyresOrTracks: z.enum(['Good', 'Worn', 'Damaged'], { error: 'Choose the condition of the tyres or tracks.' }),
+  hydraulics: z.enum(['Good', 'Weak', 'Leaking'], { error: 'Choose the condition of the hydraulics.' }).optional(),
+  notes: optionalText(2000),
+}
+
+export const handoverSchema = z.object({
+  ...condition,
   startMeterReading: meterReading,
-  fuelLevel: z.enum(['Empty', '1/4', '1/2', '3/4', 'Full'], { error: 'Choose the fuel level.' }),
-  conditionNotes: optionalText(2000),
   checklistSigned: z.literal(true, { error: 'Confirm that the client signed the handover checklist.' }),
 })
 
-export const completeSchema = z
+export const returnSchema = z
   .object({
+    ...condition,
     endMeterReading: meterReading,
-    returnNotes: optionalText(2000),
-    condition: z.enum(['READY', 'MAINTENANCE'], { error: 'Choose the condition of the unit.' }),
+    outcome: z.enum(['READY', 'MAINTENANCE'], { error: 'Choose what happens to the machine next.' }),
     blacklistReason: optionalText(500),
   })
-  .refine((v) => v.condition === 'READY' || v.blacklistReason, { path: ['blacklistReason'], message: 'Say what needs repair or inspection.' })
+  .refine((v) => v.outcome === 'READY' || v.blacklistReason, { path: ['blacklistReason'], message: 'Say what needs repair or inspection.' })
 
 export const closeSchema = z.object({ reason: reason('A reason') })
 export const notesSchema = z.object({ staffNotes: z.string().trim().max(4000) })

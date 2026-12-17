@@ -1,18 +1,21 @@
 import type { BookingStatus, Prisma } from '@prisma/client'
 import { Router } from 'express'
-import { activate, approve, canTransition, close, complete, LOCKING_STATUSES, sendQuote, verifyPayment } from '../lib/booking-state-machine'
+import { approve, canTransition, close, handOver, holdersOf, isLate, removeMachine, sendQuote, swapMachine, takeBack, verifyPayment } from '../lib/booking-state-machine'
 import { notFound } from '../lib/errors'
 import { inBackground, notifyClient } from '../lib/notifications'
-import { upfrontDue } from '../lib/pricing'
+import { liveItems, upfrontDue } from '../lib/pricing'
 import { prisma } from '../lib/prisma'
-import { activateSchema, closeSchema, completeSchema, listBookingsSchema, notesSchema, paymentSchema, sendQuoteSchema } from '../lib/validation'
+import { trackingKey } from '../lib/tracking'
+import { closeSchema, handoverSchema, listBookingsSchema, notesSchema, paymentSchema, removeSchema, returnSchema, sendQuoteSchema, swapSchema } from '../lib/validation'
 import { requireAuth, requireRole, staffOf } from '../middleware/requireAuth'
 
 const router = Router()
 router.use(requireAuth)
 
 const PAGE_SIZE = 50
-const idOf = (req: { params: Record<string, string | string[]> }) => String(req.params.id)
+type Params = { params: Record<string, string | string[]> }
+const idOf = (req: Params) => String(req.params.id)
+const itemIdOf = (req: Params) => String(req.params.itemId)
 
 /** GET /api/bookings?status=&q=&page= */
 router.get('/', async (req, res) => {
@@ -22,8 +25,8 @@ router.get('/', async (req, res) => {
     ? {
         OR: [
           { referenceCode: contains }, { clientName: contains }, { companyName: contains }, { kraPin: contains },
-          { siteLocation: contains }, { clientPhone: contains }, { fleetItem: { name: contains } },
-          { fleetItem: { registrationOrAssetCode: contains } }, { payments: { some: { mpesaOrBankRef: contains } } },
+          { siteLocation: contains }, { clientPhone: contains },
+          { items: { some: { removedAt: null, fleetItem: { OR: [{ name: contains }, { registrationOrAssetCode: contains }] } } } }, { payments: { some: { mpesaOrBankRef: contains } } },
         ],
       }
     : {}
@@ -31,7 +34,13 @@ router.get('/', async (req, res) => {
   const [items, total, groups] = await Promise.all([
     prisma.booking.findMany({
       where,
-      include: { fleetItem: { select: { id: true, name: true, registrationOrAssetCode: true, category: true } } },
+      include: {
+        items: {
+          where: { removedAt: null },
+          orderBy: [{ position: 'asc' }, { id: 'asc' }],
+          include: { fleetItem: { select: { id: true, name: true, registrationOrAssetCode: true, category: true } } },
+        },
+      },
       orderBy: { createdAt: 'desc' },
       skip: (page - 1) * PAGE_SIZE,
       take: PAGE_SIZE,
@@ -47,23 +56,43 @@ router.get('/:id', async (req, res) => {
   const booking = await prisma.booking.findUnique({
     where: { id: idOf(req) },
     include: {
-      fleetItem: true,
+      items: { where: { removedAt: null }, orderBy: [{ position: 'asc' }, { id: 'asc' }], include: { fleetItem: true } },
       payments: { orderBy: { createdAt: 'asc' }, include: { verifiedBy: { select: { name: true } } } },
       auditLogs: { orderBy: { createdAt: 'desc' }, include: { staffUser: { select: { name: true } } } },
     },
   })
   if (!booking) throw notFound('Booking')
-  const lockedBy = await prisma.booking.findFirst({
-    where: { fleetItemId: booking.fleetItemId, status: { in: LOCKING_STATUSES }, id: { not: booking.id } },
-    select: { id: true, referenceCode: true, status: true },
-  })
+  const open = booking.items.filter((i) => i.itemStatus === 'PENDING').map((i) => i.fleetItemId)
+  const holders = await holdersOf(prisma, open, booking.id)
+  const now = new Date()
   const targets: BookingStatus[] = ['QUOTED', 'APPROVED', 'PAID', 'ACTIVE', 'COMPLETED', 'REJECTED', 'CANCELLED']
-  res.json({ ...booking, upfrontDue: upfrontDue(booking), lockedBy, nextStatuses: targets.filter((t) => canTransition(booking.status, t)) })
+  res.json({
+    ...booking,
+    items: booking.items.map((i) => ({ ...i, overdue: isLate(i, now), lockedBy: (i.itemStatus === 'PENDING' && holders.get(i.fleetItemId)) || null })),
+    upfrontDue: upfrontDue(booking),
+    // The client is still looking at the old list, until a revised quote goes out.
+    changedSinceQuote: booking.status === 'QUOTED' && booking.auditLogs.some((a) => ['MACHINE_SWAPPED', 'MACHINE_REMOVED'].includes(a.action) && a.createdAt > booking.quotedAt!),
+    trackingKey: trackingKey(booking.referenceCode),
+    nextStatuses: targets.filter((t) => canTransition(booking.status, t)),
+  })
 })
 
 router.post('/:id/quote', async (req, res) => {
   const booking = await sendQuote(idOf(req), staffOf(res).id, sendQuoteSchema.parse(req.body ?? {}))
   inBackground(notifyClient('QUOTED', booking))
+  res.json(booking)
+})
+
+/** No message goes out: the client hears about it in the next quote or reservation notice. */
+router.post('/:id/items/:itemId/swap', async (req, res) => {
+  res.json(await swapMachine(idOf(req), itemIdOf(req), staffOf(res).id, swapSchema.parse(req.body ?? {})))
+})
+
+router.post('/:id/items/:itemId/remove', async (req, res) => {
+  const { reason } = removeSchema.parse(req.body ?? {})
+  const { booking, item, released } = await removeMachine(idOf(req), itemIdOf(req), staffOf(res).id, { reason })
+  // Once a machine was reserved for the client, they are told it no longer is.
+  if (released) inBackground(notifyClient('MACHINE_REMOVED', booking, { items: [item], reason }))
   res.json(booking)
 })
 
@@ -76,20 +105,24 @@ router.post('/:id/approve', async (req, res) => {
 router.post('/:id/payments', requireRole('ADMIN', 'FINANCE'), async (req, res) => {
   const input = paymentSchema.parse(req.body ?? {})
   const { booking, outcome, due } = await verifyPayment(idOf(req), staffOf(res).id, input)
-  inBackground(notifyClient(outcome === 'PAID' ? 'PAID' : 'PAYMENT_RECEIVED', booking, { ...input, outcome }))
+  inBackground(notifyClient(outcome === 'PAID' ? 'PAID' : 'PAYMENT_RECEIVED', booking, { receipt: { ...input, outcome } }))
   res.json({ booking, outcome, upfrontDue: due })
 })
 
-router.post('/:id/activate', async (req, res) => {
-  const booking = await activate(idOf(req), staffOf(res).id, activateSchema.parse(req.body ?? {}))
-  inBackground(notifyClient('ACTIVE', booking))
+router.post('/:id/items/:itemId/handover', async (req, res) => {
+  const { startMeterReading, checklistSigned: _signed, ...condition } = handoverSchema.parse(req.body ?? {})
+  const itemId = itemIdOf(req)
+  const booking = await handOver(idOf(req), itemId, staffOf(res).id, { startMeterReading, condition })
+  inBackground(notifyClient('ACTIVE', booking, { items: booking.items.filter((i) => i.id === itemId) }))
   res.json(booking)
 })
 
-router.post('/:id/complete', async (req, res) => {
-  const input = completeSchema.parse(req.body ?? {})
-  const booking = await complete(idOf(req), staffOf(res).id, { ...input, blacklistReason: input.condition === 'MAINTENANCE' ? input.blacklistReason : undefined })
-  inBackground(notifyClient('COMPLETED', booking))
+router.post('/:id/items/:itemId/return', async (req, res) => {
+  const { endMeterReading, outcome, blacklistReason, ...condition } = returnSchema.parse(req.body ?? {})
+  const itemId = itemIdOf(req)
+  const booking = await takeBack(idOf(req), itemId, staffOf(res).id, { endMeterReading, condition, blacklistReason: outcome === 'MAINTENANCE' ? blacklistReason : undefined })
+  if (booking.status === 'COMPLETED') inBackground(notifyClient('COMPLETED', booking))
+  else inBackground(notifyClient('MACHINE_RETURNED', booking, { items: liveItems(booking).filter((i) => i.id === itemId) }))
   res.json(booking)
 })
 

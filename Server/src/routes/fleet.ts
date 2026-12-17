@@ -1,6 +1,6 @@
 import type { Prisma } from '@prisma/client'
 import { Router } from 'express'
-import { LOCKING_STATUSES } from '../lib/booking-state-machine'
+import { LOCKING_ITEM_STATUSES } from '../lib/booking-state-machine'
 import { conflict, notFound } from '../lib/errors'
 import { prisma } from '../lib/prisma'
 import { blacklistSchema, createFleetSchema, updateFleetSchema } from '../lib/validation'
@@ -12,10 +12,23 @@ router.use(requireAuth)
 /** All units, including hidden ones, with the booking that holds each and how many requests are waiting for it. */
 router.get('/', async (_req, res) => {
   const items = await prisma.fleetItem.findMany({
-    include: { bookings: { where: { status: { in: LOCKING_STATUSES } }, select: { id: true, referenceCode: true, status: true, companyName: true, endDate: true }, take: 1 }, _count: { select: { bookings: { where: { status: { in: ['PENDING_REVIEW', 'QUOTED'] } } } } } },
-    orderBy: [{ category: 'asc' }, { name: 'asc' }],
+    include: {
+      bookingItems: {
+        where: { itemStatus: { in: LOCKING_ITEM_STATUSES } },
+        select: { itemStatus: true, endDate: true, booking: { select: { id: true, referenceCode: true, companyName: true } } },
+        take: 1,
+      },
+      _count: { select: { bookingItems: { where: { itemStatus: 'PENDING' } } } },
+    },
+    orderBy: [{ category: 'asc' }, { name: 'asc' }, { registrationOrAssetCode: 'asc' }],
   })
-  res.json(items.map(({ bookings, _count, ...item }) => ({ ...item, lockedBy: bookings[0] ?? null, openRequests: _count.bookings })))
+  res.json(
+    items.map(({ bookingItems: [held], _count, ...item }) => ({
+      ...item,
+      lockedBy: held ? { ...held.booking, itemStatus: held.itemStatus, endDate: held.endDate } : null,
+      openRequests: _count.bookingItems,
+    })),
+  )
 })
 
 const duplicateCode = (error: unknown, code?: string): never => {
@@ -65,8 +78,8 @@ router.post('/:id/blacklist', async (req, res) => {
     await tx.$queryRaw`SELECT "id" FROM "FleetItem" WHERE "id" = ${id} FOR UPDATE`
     const unit = await tx.fleetItem.findUnique({ where: { id } })
     if (!unit) throw notFound('Unit')
-    const holder = await tx.booking.findFirst({ where: { fleetItemId: id, status: { in: LOCKING_STATUSES } }, select: { referenceCode: true } })
-    if (holder) throw conflict(`${unit.name} is held by ${holder.referenceCode}. Cancel or complete that booking first.`, 'UNIT_LOCKED')
+    const holder = await tx.bookingItem.findFirst({ where: { fleetItemId: id, itemStatus: { in: LOCKING_ITEM_STATUSES } }, select: { booking: { select: { referenceCode: true } } } })
+    if (holder) throw conflict(`${unit.name} is held by ${holder.booking.referenceCode}. Cancel or complete that booking first.`, 'UNIT_LOCKED')
     await tx.auditLog.create({ data: { fleetItemId: id, staffUserId: staffOf(res).id, action: 'UNIT_BLACKLISTED', metadata: { reason } } })
     return tx.fleetItem.update({ where: { id }, data: { isBlacklisted: true, blacklistReason: reason, blacklistedAt: new Date() } })
   })

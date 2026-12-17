@@ -8,6 +8,13 @@ export const kes = (amount: number) => `KES\u00a0${number.format(amount)}`
 export const meter = (value: number | null, unit: MeterUnit) => (value === null ? 'Not recorded' : `${number.format(value)} ${unit === 'HOURS' ? 'hrs' : 'km'}`)
 export const months = (n: number) => `${n} ${n === 1 ? 'month' : 'months'}`
 
+/** "3 months", or "1 to 6 months" when the machines on a booking differ. */
+export function monthsRange(items: { durationMonths: number }[]) {
+  const all = items.map((i) => i.durationMonths)
+  const [least, most] = [Math.min(...all), Math.max(...all)]
+  return least === most ? months(most) : `${least} to ${months(most)}`
+}
+
 export const date = (iso: string | null) =>
   iso ? new Date(iso).toLocaleDateString('en-GB', { timeZone: TIME_ZONE, day: 'numeric', month: 'short', year: 'numeric' }) : 'Not set'
 export const dateTime = (iso: string) =>

@@ -23,7 +23,7 @@ export default function FleetPage() {
   return (
     <div className="mx-auto max-w-7xl px-4 py-12 sm:px-8 sm:py-16">
       <h1 className="display text-4xl sm:text-5xl">In the yard today</h1>
-      <p className="mt-4 mb-10 max-w-[60ch] text-lg text-muted">Asking for a quote is free. You pay only after you have seen the full price and we have reserved your machine.</p>
+      <p className="mt-4 mb-10 max-w-[60ch] text-lg text-muted">Asking for a quote is free. Need more than one machine? Add them to your list and get one quote for all of them. You pay only after you have seen the full price and we have reserved them for you.</p>
       <Suspense fallback={<p className="py-20 text-muted" role="status">Checking what is in the yard…</p>}><LiveCatalog /></Suspense>
       <p className="mt-12 border-t border-line pt-6 text-lg">Not sure which one suits the work? <Link href="/#talk" className="link font-semibold">Ask us for a callback</Link></p>
     </div>

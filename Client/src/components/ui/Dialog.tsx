@@ -5,6 +5,8 @@ import { createPortal } from 'react-dom'
 
 interface Props {
   title: string
+  /** Beside the title. */
+  badge?: ReactNode
   description?: ReactNode
   variant?: 'sheet' | 'narrow' | 'drawer'
   onClose: () => void
@@ -23,7 +25,7 @@ export function DialogFooter({ children }: { children: ReactNode }) {
 }
 
 /** A modal on the native <dialog>: focus stays inside, Esc closes, and focus returns to the opener. Mount it to open it. */
-export default function Dialog({ title, description, variant = 'sheet', onClose, children }: Props) {
+export default function Dialog({ title, badge, description, variant = 'sheet', onClose, children }: Props) {
   const ref = useRef<HTMLDialogElement>(null)
   const [footer, setFooter] = useState<HTMLElement | null>(null)
   const titleId = useId()
@@ -55,8 +57,8 @@ export default function Dialog({ title, description, variant = 'sheet', onClose,
       }}
     >
       <header className="flex flex-none items-start justify-between gap-4 border-b border-line px-5 py-4 sm:px-8">
-        <div className="min-w-0">
-          <h2 id={titleId} className="title tabular text-xl">{title}</h2>
+        <div className="min-w-0 grow">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1"><h2 id={titleId} className="title tabular text-xl">{title}</h2>{badge}</div>
           {description && <div className="mt-1.5 text-sm text-muted">{description}</div>}
         </div>
         <button type="button" onClick={onClose} aria-label="Close" className="-mr-2 grid size-10 shrink-0 place-items-center rounded-control hover:bg-fog">

@@ -6,6 +6,7 @@ import { useState } from 'react'
 import Machine from '@/components/ui/Machine'
 import { Pill } from '@/components/ui/StatusPill'
 import { CATEGORIES, kes } from '@/lib/format'
+import { quoteList, useQuoteList } from '@/lib/quote-list'
 import type { CatalogItem, FleetCategory, Terms } from '@/lib/types'
 import QuoteDialog from './QuoteDialog'
 
@@ -17,7 +18,10 @@ export default function FleetCatalog({ items, terms }: { items: CatalogItem[]; t
   const category = type && type in CATEGORIES ? (type as FleetCategory) : null
   const setCategory = (next: FleetCategory | null) => window.history.replaceState(null, '', next ? `${pathname}?type=${next}` : pathname)
   const [showLeased, setShowLeased] = useState(false)
-  const [quoting, setQuoting] = useState<CatalogItem | null>(null)
+  const [quoting, setQuoting] = useState(false)
+  // A machine someone else has reserved since it was picked simply drops off the list.
+  const listed = useQuoteList()
+  const picked = listed.flatMap((id) => items.find((i) => i.id === id && i.availability === 'AVAILABLE') ?? [])
 
   const categories = (Object.keys(CATEGORIES) as FleetCategory[]).filter((c) => items.some((i) => i.category === c))
   const inCategory = items.filter((i) => !category || i.category === category)
@@ -50,6 +54,7 @@ export default function FleetCatalog({ items, terms }: { items: CatalogItem[]; t
         <ul className="mt-8 grid gap-6 sm:grid-cols-2 xl:grid-cols-3">
           {visible.map((item) => {
             const available = item.availability === 'AVAILABLE'
+            const onList = picked.includes(item)
             return (
               <li key={item.id} className="flex flex-col bg-white">
                 <div className="relative flex h-52 items-end justify-center overflow-hidden border-b-4 border-ink bg-fog px-6">
@@ -80,10 +85,17 @@ export default function FleetCatalog({ items, terms }: { items: CatalogItem[]; t
                   <div className="mt-auto pt-6">
                     <p className="tabular"><span className="title text-2xl">{kes(item.monthlyRateKes)}</span> <span className="text-muted">a month</span></p>
                     {item.estimatedMobilizationKes > 0 && <p className="tabular text-[0.9375rem] text-muted">Transport to site from {kes(item.estimatedMobilizationKes)}</p>}
-                    <button type="button" disabled={!available} onClick={() => setQuoting(item)} className={`btn mt-4 w-full ${available ? 'btn-primary' : 'btn-plain'}`}>
-                      {available ? 'Request quote' : 'On lease'}
-                      <span className="sr-only"> for {item.name}, {item.registrationOrAssetCode}</span>
-                    </button>
+                    {available ? (
+                      <div className="mt-4 grid grid-cols-[1fr_auto] gap-2">
+                        <button type="button" onClick={() => {
+                          quoteList.add(item.id)
+                          setQuoting(true)
+                        }} className="btn btn-primary">Request quote<span className="sr-only"> for {item.name}, {item.registrationOrAssetCode}</span></button>
+                        <button type="button" aria-pressed={onList} onClick={() => (onList ? quoteList.remove(item.id) : quoteList.add(item.id))} className={`btn w-32 px-2 ${onList ? 'btn-dark' : 'btn-plain'}`}>{onList ? 'On your list' : 'Add to list'}<span className="sr-only">: {item.name}, {item.registrationOrAssetCode}</span></button>
+                      </div>
+                    ) : (
+                      <p className="mt-4 flex min-h-11 items-center justify-center bg-fog font-semibold text-muted">On lease</p>
+                    )}
                   </div>
                 </div>
               </li>
@@ -92,12 +104,26 @@ export default function FleetCatalog({ items, terms }: { items: CatalogItem[]; t
         </ul>
       )}
 
+      {picked.length > 0 && (
+        // Stays in view at the bottom while the visitor keeps browsing.
+        <div role="region" aria-label="Your quote list" className="sticky bottom-0 z-10 -mx-4 mt-8 flex flex-wrap items-center justify-between gap-x-6 gap-y-3 bg-ink px-4 py-3 text-white sm:mx-0 sm:px-6">
+          <p className="min-w-0">
+            <span className="font-semibold">{picked.length} <span className="hidden sm:inline">{picked.length === 1 ? 'machine ' : 'machines '}</span>on your list</span>
+            <span className="hidden text-faint lg:inline"> {picked.map((i) => i.name).join(', ')}</span>
+          </p>
+          <div className="flex items-center gap-5">
+            <button type="button" onClick={() => quoteList.clear()} className="link font-semibold text-faint">Clear</button>
+            <button type="button" onClick={() => setQuoting(true)} className="btn btn-primary">Get one quote</button>
+          </div>
+        </div>
+      )}
+
       {quoting && (
         <QuoteDialog
-          item={quoting}
+          machines={picked}
           terms={terms}
           onClose={() => {
-            setQuoting(null)
+            setQuoting(false)
             router.refresh()
           }}
         />

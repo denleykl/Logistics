@@ -53,6 +53,36 @@ test('every table is closed to the Supabase REST API', async () => {
   assert.deepEqual(open, [])
 })
 
+test('bookings with one machine become bookings with a list of one, and nothing is lost', async () => {
+  await resetDatabase()
+  await migrate(0, 4)
+  const statuses = ['PENDING_REVIEW', 'QUOTED', 'APPROVED', 'PAID', 'ACTIVE', 'OVERDUE', 'COMPLETED', 'REJECTED', 'CANCELLED']
+  for (const [n, status] of statuses.entries()) {
+    await query(`INSERT INTO "FleetItem" (id, name, category, "registrationOrAssetCode", "monthlyRateKes", "updatedAt") VALUES ($1, 'Canter', 'MEDIUM_CARGO', $1, 330000, now())`, [`u${n}`])
+    await query(
+      `INSERT INTO "Booking" (id, "referenceCode", status, "fleetItemId", "clientName", "companyName", "clientEmail", "siteLocation", "durationMonths", "startDate", "endDate", "monthlyRateSnapshot", "mobilizationFee", "vatAmount", "totalQuoteAmount", "amountPaid", "startMeterReading", "endMeterReading", "handoverNotes", "activatedAt", "completedAt", "updatedAt")
+       VALUES ($1, $1, $2::"BookingStatus", $3, 'K', 'K Ltd', 'k@x.co', 'Ruiru', 3, '2027-01-05', '2027-04-05', 330000, 10000, $4, 1000000, 340000, 100, 900, 'Fuel: Full', '2027-01-05', '2027-04-04', now())`,
+      [`b${n}`, status, `u${n}`, n % 2 ? 160_000 : null],
+    )
+    await query(`INSERT INTO "Payment" (id, "bookingId", method, "mpesaOrBankRef", "amountKes") VALUES ($1, $1, 'BANK_EFT_RTGS', $1, 340000)`, [`b${n}`])
+  }
+  const before = await query('SELECT id, status, "totalQuoteAmount", "amountPaid" FROM "Booking" ORDER BY id')
+  await migrate(4)
+
+  assert.deepEqual(await query('SELECT id, status, "totalQuoteAmount", "amountPaid" FROM "Booking" ORDER BY id'), before)
+  assert.equal((await query('SELECT 1 FROM "Payment"')).length, 9)
+  const rows = await query<Record<string, unknown>>('SELECT i.*, b."vatEnabled" FROM "BookingItem" i JOIN "Booking" b ON b.id = i."bookingId" ORDER BY b.id')
+  assert.deepEqual(rows.map((r) => r.itemStatus), ['PENDING', 'PENDING', 'RESERVED', 'RESERVED', 'ON_SITE', 'ON_SITE', 'RETURNED', 'CANCELLED', 'CANCELLED'])
+  assert.deepEqual(rows.map((r) => r.vatEnabled), statuses.map((_, n) => n % 2 === 1))
+  for (const [n, r] of rows.entries()) {
+    assert.deepEqual(
+      [r.fleetItemId, r.durationMonths, r.monthlyRateSnapshot, r.mobilizationFee, r.startMeterReading, r.endMeterReading, r.dispatchCondition, r.removedAt],
+      [`u${n}`, 3, 330_000, 10_000, 100, 900, { notes: 'Fuel: Full' }, null],
+    )
+  }
+  await assert.rejects(query(`UPDATE "BookingItem" SET "fleetItemId" = 'u2' WHERE "bookingId" = 'b3'`), /one_lock_per_fleet_item/)
+})
+
 test('a new database gets no legacy schema', async () => {
   await resetDatabase()
   await migrate()

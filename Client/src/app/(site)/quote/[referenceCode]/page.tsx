@@ -31,7 +31,7 @@ async function Booking({ params, searchParams }: Props) {
 
 export default function BookingPage(props: Props) {
   return (
-    <div className="mx-auto max-w-7xl px-4 py-10 sm:px-8 sm:py-14">
+    <div className="mx-auto max-w-7xl px-4 py-10 sm:px-8 sm:py-14 print:max-w-none print:p-0">
       <Suspense fallback={<p role="status" className="text-muted">Loading your booking…</p>}><Booking {...props} /></Suspense>
     </div>
   )

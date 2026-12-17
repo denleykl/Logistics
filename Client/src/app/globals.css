@@ -168,6 +168,11 @@
     }
   }
 
+  .field-sm {
+    min-height: 2.5rem;
+    padding-block: 0.25rem;
+  }
+
   .link {
     text-decoration: underline;
     text-decoration-thickness: 1.5px;
@@ -417,5 +422,65 @@
     flex: var(--cm) 1 0;
     flex-direction: column;
     min-width: 0;
+  }
+}
+
+/* The printed quote or receipt (components/site/BookingDocument.tsx). */
+@page {
+  size: A4;
+  margin: 14mm 15mm;
+}
+@media print {
+  body {
+    background: none;
+  }
+  .print-document {
+    font-size: 9.5pt;
+    line-height: 1.45;
+    & table {
+      border-collapse: collapse;
+      text-align: left;
+    }
+    & :is(th, td) {
+      padding: 0.5rem 0.75rem 0.5rem 0;
+      border-bottom: 1px solid var(--color-line);
+      vertical-align: top;
+    }
+    & th {
+      border-bottom: 1.5px solid var(--color-ink);
+      font-weight: 600;
+    }
+    & :is(th, td):nth-child(n + 3) {
+      padding-right: 0;
+      padding-left: 0.75rem;
+      text-align: right;
+      white-space: nowrap;
+    }
+    & :is(tr, section, .print-totals) {
+      break-inside: avoid;
+    }
+    & thead {
+      display: table-header-group; /* repeats on a second page */
+    }
+  }
+  .print-totals {
+    width: 60%;
+    margin: 1rem 0 0 auto;
+    & > div {
+      display: flex;
+      justify-content: space-between;
+      gap: 1.5rem;
+      padding: 0.3rem 0;
+    }
+    & dd {
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    & .strong {
+      margin-top: 0.25rem;
+      border-top: 1.5px solid var(--color-ink);
+      font-size: 11pt;
+      font-weight: 700;
+    }
   }
 }

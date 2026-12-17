@@ -1,11 +1,11 @@
 import { Router } from 'express'
 import { rateLimit } from 'express-rate-limit'
-import { LOCKING_STATUSES } from '../lib/booking-state-machine'
+import { isLate, LOCKING_ITEM_STATUSES, PAYABLE_STATUSES, withItems } from '../lib/booking-state-machine'
 import { conflict, HttpError, notFound } from '../lib/errors'
 import { inBackground, notifyClient, notifyStaff } from '../lib/notifications'
 import { normalizeKenyanPhone } from '../lib/phone'
 import { paymentInstructions } from '../lib/payment-instructions'
-import { upfrontDue } from '../lib/pricing'
+import { calculateQuote, liveItems, upfrontDue } from '../lib/pricing'
 import { prisma } from '../lib/prisma'
 import { nextReferenceCode } from '../lib/reference'
 import { CURRENT_TERMS_VERSION, currentTerms, termsByVersion } from '../lib/terms'
@@ -28,45 +28,52 @@ router.get('/fleet', async (_req, res) => {
     select: {
       id: true, name: true, category: true, registrationOrAssetCode: true, specs: true,
       monthlyRateKes: true, estimatedMobilizationKes: true, imageUrl: true,
-      bookings: { where: { status: { in: LOCKING_STATUSES } }, select: { id: true }, take: 1 },
+      bookingItems: { where: { itemStatus: { in: LOCKING_ITEM_STATUSES } }, select: { id: true }, take: 1 },
     },
     orderBy: [{ category: 'asc' }, { monthlyRateKes: 'asc' }],
   })
-  res.set('Cache-Control', 'no-store').json(items.map(({ bookings, ...item }) => ({ ...item, availability: bookings.length ? 'LEASED' : 'AVAILABLE' })))
+  res.set('Cache-Control', 'no-store').json(items.map(({ bookingItems, ...item }) => ({ ...item, availability: bookingItems.length ? 'LEASED' : 'AVAILABLE' })))
 })
 
 router.get('/terms', (_req, res) => {
   res.json(currentTerms())
 })
 
-/** Creates a PENDING_REVIEW request. The machine stays available to everyone else. */
+/** Creates one PENDING_REVIEW request for one or several machines. They stay available to everyone else. */
 router.post('/', submitLimiter, async (req, res) => {
-  const { termsVersion, fleetItemId, ...input } = quoteRequestSchema.parse(req.body ?? {})
+  const { termsVersion, items, ...client } = quoteRequestSchema.parse(req.body ?? {})
   if (termsVersion !== CURRENT_TERMS_VERSION) {
     throw conflict('We have updated our terms since you opened this page. Please reload, read them again and resend your request.', 'TERMS_OUTDATED')
   }
   const booking = await prisma.$transaction(async (tx) => {
-    const item = await tx.fleetItem.findUnique({
-      where: { id: fleetItemId },
-      include: { bookings: { where: { status: { in: LOCKING_STATUSES } }, select: { id: true }, take: 1 } },
+    const found = await tx.fleetItem.findMany({
+      where: { id: { in: items.map((i) => i.fleetItemId) }, isBlacklisted: false, monthlyRateKes: { gt: 0 }, bookingItems: { none: { itemStatus: { in: LOCKING_ITEM_STATUSES } } } },
+      select: { id: true, name: true, registrationOrAssetCode: true, monthlyRateKes: true },
     })
-    if (!item || item.isBlacklisted || item.monthlyRateKes <= 0 || item.bookings.length) {
-      throw conflict('Someone has just reserved that machine. Please choose another, or call us and we will help you find one.', 'UNIT_UNAVAILABLE')
+    const units = new Map(found.map((u) => [u.id, u]))
+    const gone = items.flatMap((i, index) => (units.has(i.fleetItemId) ? [] : [index]))
+    if (gone.length) {
+      throw conflict(
+        items.length === 1
+          ? 'Someone has just reserved that machine. Please choose another, or call us and we will help you find one.'
+          : `Someone has just reserved ${gone.length === 1 ? 'one of your machines' : `${gone.length} of your machines`}. Take ${gone.length === 1 ? 'it' : 'them'} off your list to send the rest, or call us and we will help you find another.`,
+        'UNIT_UNAVAILABLE',
+        Object.fromEntries(gone.map((index) => [`items.${index}.fleetItemId`, 'Just reserved by someone else.'])),
+      )
     }
     const created = await tx.booking.create({
       data: {
-        ...input,
+        ...client,
         referenceCode: await nextReferenceCode(tx),
-        fleetItemId: item.id,
-        monthlyRateSnapshot: item.monthlyRateKes,
         termsAccepted: true,
         termsAcceptedAt: new Date(),
         termsVersion,
+        items: { createMany: { data: items.map((i, position) => ({ ...i, position, monthlyRateSnapshot: units.get(i.fleetItemId)!.monthlyRateKes })) } },
       },
-      include: { fleetItem: true },
+      include: withItems,
     })
     await tx.auditLog.create({
-      data: { bookingId: created.id, fleetItemId: item.id, action: 'REQUEST_RECEIVED', newStatus: 'PENDING_REVIEW', metadata: { termsVersion } },
+      data: { bookingId: created.id, action: 'REQUEST_RECEIVED', newStatus: 'PENDING_REVIEW', metadata: { termsVersion, units: found.map((u) => `${u.name} (${u.registrationOrAssetCode})`) } },
     })
     return created
   })
@@ -83,40 +90,46 @@ const normalizeReference = (value: string) => value.trim().toUpperCase()
  */
 router.get('/:referenceCode', lookupLimiter, async (req, res) => {
   const referenceCode = normalizeReference(String(req.params.referenceCode))
-  const b = await prisma.booking.findUnique({ where: { referenceCode }, include: { fleetItem: true, payments: { orderBy: { createdAt: 'asc' } } } })
+  const b = await prisma.booking.findUnique({ where: { referenceCode }, include: { ...withItems, payments: { orderBy: { createdAt: 'asc' } } } })
   if (!b) throw notFound('Booking')
-  const basic = {
-    referenceCode: b.referenceCode,
-    status: b.status,
-    createdAt: b.createdAt,
-    machine: { name: b.fleetItem.name, category: b.fleetItem.category },
-  }
+  const items = liveItems(b)
+  const basic = { referenceCode: b.referenceCode, status: b.status, createdAt: b.createdAt }
   res.set('Cache-Control', 'no-store')
   if (!isValidTrackingKey(referenceCode, req.get('x-tracking-key'))) {
-    res.json({ access: 'limited', ...basic })
+    res.json({ access: 'limited', ...basic, machines: items.map(({ fleetItem: { name, category } }) => ({ name, category })) })
     return
   }
-  const quoted = b.totalQuoteAmount !== null
-  const payable = quoted && (b.status === 'QUOTED' || LOCKING_STATUSES.includes(b.status))
+  const now = new Date()
+  const { rental, mobilization } = calculateQuote(items, b.vatEnabled)
+  const payable = b.status === 'QUOTED' || (PAYABLE_STATUSES.includes(b.status) && b.status !== 'COMPLETED')
   res.json({
     access: 'full',
     ...basic,
-    machine: { ...basic.machine, registrationOrAssetCode: b.fleetItem.registrationOrAssetCode, meterUnit: b.fleetItem.meterUnit },
+    machines: items.map((i) => ({
+      id: i.id,
+      name: i.fleetItem.name,
+      category: i.fleetItem.category,
+      registrationOrAssetCode: i.fleetItem.registrationOrAssetCode,
+      meterUnit: i.fleetItem.meterUnit,
+      itemStatus: i.itemStatus,
+      startDate: i.startDate,
+      durationMonths: i.durationMonths,
+      activatedAt: i.activatedAt,
+      endDate: i.endDate,
+      overdue: isLate(i, now),
+      returnedAt: i.returnedAt,
+      monthlyRate: i.monthlyRateSnapshot,
+      mobilizationFee: i.mobilizationFee,
+      startMeterReading: i.startMeterReading,
+      endMeterReading: i.endMeterReading,
+    })),
     clientName: b.clientName,
     companyName: b.companyName,
     siteLocation: b.siteLocation,
-    durationMonths: b.durationMonths,
-    startDate: b.startDate,
-    activatedAt: b.activatedAt,
-    endDate: b.endDate,
+    quotedAt: b.quotedAt,
     holdExpiresAt: b.status === 'APPROVED' ? b.holdExpiresAt : null,
     closureReason: b.closureReason,
-    startMeterReading: b.startMeterReading,
-    endMeterReading: b.endMeterReading,
-    monthlyRate: b.monthlyRateSnapshot,
-    quote: quoted
-      ? { rental: b.monthlyRateSnapshot * b.durationMonths, mobilizationFee: b.mobilizationFee ?? 0, vatAmount: b.vatAmount, total: b.totalQuoteAmount, upfrontDue: upfrontDue(b) }
-      : null,
+    quote: b.totalQuoteAmount === null ? null : { rental, mobilization, vatAmount: b.vatAmount, total: b.totalQuoteAmount, upfrontDue: upfrontDue(b) },
     amountPaid: b.amountPaid ?? 0,
     payments: b.payments.map((p) => ({ reference: p.mpesaOrBankRef, amountKes: p.amountKes, date: p.createdAt })),
     paymentInstructions: payable ? paymentInstructions(b.referenceCode) : null,

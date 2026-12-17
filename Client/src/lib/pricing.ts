@@ -1,10 +1,11 @@
 /** Mirrors Server/src/lib/pricing.ts for live previews. The server's figures are the ones that count. */
 const vatOn = (amount: number) => Math.round(amount * 0.16)
 
-export function previewQuote(input: { monthlyRate: number; months: number; mobilizationFee: number; applyVat: boolean }) {
-  const rental = input.monthlyRate * input.months
-  const subtotal = rental + input.mobilizationFee
-  const upfront = input.monthlyRate + input.mobilizationFee
-  const vat = input.applyVat ? vatOn(subtotal) : 0
-  return { rental, vat, total: subtotal + vat, upfront: upfront + (input.applyVat ? vatOn(upfront) : 0) }
+export function previewQuote(lines: { monthlyRate: number; months: number; mobilizationFee: number }[], applyVat: boolean) {
+  const sum = (of: (line: (typeof lines)[number]) => number) => lines.reduce((total, line) => total + of(line), 0)
+  const rental = sum((l) => l.monthlyRate * l.months)
+  const transport = sum((l) => l.mobilizationFee)
+  const upfront = sum((l) => l.monthlyRate) + transport
+  const vat = applyVat ? vatOn(rental + transport) : 0
+  return { rental, transport, vat, total: rental + transport + vat, upfront: upfront + (applyVat ? vatOn(upfront) : 0) }
 }

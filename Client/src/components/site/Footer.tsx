@@ -4,7 +4,7 @@ import Wordmark from './Wordmark'
 
 export default function Footer() {
   return (
-    <footer className="mt-auto bg-ink text-white">
+    <footer className="mt-auto bg-ink text-white print:hidden">
       <div className="mx-auto grid max-w-7xl gap-x-16 gap-y-10 px-4 py-12 sm:grid-cols-2 sm:px-8 lg:grid-cols-[2fr_1fr_1fr]">
         <div>
           <Wordmark />

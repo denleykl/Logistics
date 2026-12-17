@@ -1,0 +1,86 @@
+import { business } from '@/lib/business'
+import { date, dateTime, kes, months } from '@/lib/format'
+import type { FullBooking, TrackedMachine } from '@/lib/types'
+import Wordmark from './Wordmark'
+
+/** What the printed page is, judged from how far the booking has got. */
+export function documentName(b: FullBooking) {
+  if (b.status === 'REJECTED' || b.status === 'CANCELLED' || !b.quote) return 'Booking summary'
+  return b.payments.length ? 'Payment receipt' : 'Quotation'
+}
+
+function dates(m: TrackedMachine) {
+  if (m.activatedAt) return `${date(m.activatedAt)} to ${date(m.returnedAt ?? m.endDate)}`
+  return `${months(m.durationMonths)} from ${date(m.startDate)}`
+}
+
+/** The A4 version of a booking. Hidden on screen, and the only thing that prints. */
+export default function BookingDocument({ booking: b }: { booking: FullBooking }) {
+  const { quote, paymentInstructions: pay } = b
+  const balance = quote ? quote.total - b.amountPaid : 0
+  const dueNow = quote ? Math.max(0, quote.upfrontDue - b.amountPaid) : 0
+  const closed = b.status === 'REJECTED' || b.status === 'CANCELLED'
+  const showPayment = pay && (pay.mpesa || pay.bank) && balance > 0
+  return (
+    <article className="print-document tabular hidden print:block">
+      <header className="flex items-start justify-between gap-8 border-b-4 border-amber pb-5">
+        <div>
+          <Wordmark />
+          <p className="mt-2">{[business.yard, business.phone, business.email].filter(Boolean).map((line) => <span key={line} className="block">{line}</span>)}</p>
+        </div>
+        <div className="text-right">
+          <p className="title text-2xl">{documentName(b)}</p>
+          <p className="font-bold">{b.referenceCode}</p>
+          <p>{b.quotedAt ? `Quoted ${date(b.quotedAt)}` : `Requested ${date(b.createdAt)}`}</p>
+        </div>
+      </header>
+
+      <dl className="my-6 grid grid-cols-3 gap-6">
+        <div><dt className="text-muted">Prepared for</dt><dd className="font-semibold">{b.companyName}</dd>{b.clientName !== b.companyName && <dd>{b.clientName}</dd>}</div>
+        <div><dt className="text-muted">Delivery site</dt><dd className="font-semibold">{b.siteLocation}</dd></div>
+        <div><dt className="text-muted">Hire terms</dt><dd className="font-semibold">Dry lease: machine only</dd><dd>Servicing and insurance included. Operator and fuel by the client.</dd></div>
+      </dl>
+      {closed && <p className="mb-6 border-l-4 border-red pl-3 font-semibold">{b.status === 'CANCELLED' ? 'This booking was cancelled.' : 'This request was declined.'} {b.closureReason}</p>}
+
+      <table className="w-full">
+        <thead><tr><th>Machine</th><th>Lease</th><th>Monthly rate</th><th>Rental</th><th>Transport</th></tr></thead>
+        <tbody>
+          {b.machines.map((m) => (
+            <tr key={m.id}>
+              <td><span className="font-semibold">{m.name}</span><br />{m.registrationOrAssetCode}</td>
+              <td>{dates(m)}</td>
+              <td>{kes(m.monthlyRate)}</td>
+              <td>{kes(m.monthlyRate * m.durationMonths)}<br /><span className="text-muted">{months(m.durationMonths)}</span></td>
+              <td>{m.mobilizationFee === null ? 'To be confirmed' : kes(m.mobilizationFee)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+
+      {quote && (
+        <dl className="print-totals">
+          <div><dt>Rental</dt><dd>{kes(quote.rental)}</dd></div>
+          <div><dt>Transport to site (mobilization)</dt><dd>{kes(quote.mobilization)}</dd></div>
+          {quote.vatAmount !== null && <div><dt>VAT (16%)</dt><dd>{kes(quote.vatAmount)}</dd></div>}
+          <div className="strong"><dt>Total</dt><dd>{kes(quote.total)}</dd></div>
+          {b.payments.map((p) => <div key={p.reference}><dt>Received {date(p.date)}, {p.reference}</dt><dd>− {kes(p.amountKes)}</dd></div>)}
+          {b.payments.length > 0 && <div className="strong"><dt>{balance < 0 ? 'Paid above the total' : 'Balance'}</dt><dd>{kes(Math.abs(balance))}</dd></div>}
+          {dueNow > 0 && !closed && <div><dt>Due before delivery (first month + transport)</dt><dd>{kes(dueNow)}</dd></div>}
+        </dl>
+      )}
+
+      {showPayment && (
+        <section className="mt-7">
+          <h2 className="font-bold">How to pay</h2>
+          {b.status === 'QUOTED' && <p>Please pay only after we confirm that your {b.machines.length === 1 ? 'machine is' : 'machines are'} reserved for you.</p>}
+          {pay.mpesa && <p>M-Pesa Paybill {pay.mpesa.paybill}, account number {pay.accountReference}</p>}
+          {pay.bank && <p>{[pay.bank.bankName, pay.bank.branch].filter(Boolean).join(', ') || 'Bank transfer'}: {pay.bank.accountName}, account {pay.bank.accountNumber}{pay.bank.swift && `, SWIFT ${pay.bank.swift}`}, reference {pay.accountReference}</p>}
+        </section>
+      )}
+
+      <footer className="mt-8 border-t border-line pt-3 text-muted">
+        <p>{b.termsAcceptedAt ? `Dry-Lease Agreement ${b.terms.version}, accepted by the client on ${dateTime(b.termsAcceptedAt)}.` : `Dry-Lease Agreement ${b.terms.version} applies.`} This document is not a tax invoice.</p>
+      </footer>
+    </article>
+  )
+}

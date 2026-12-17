@@ -27,6 +27,15 @@ enum BookingStatus {
   CANCELLED
 }
 
+/// One machine's place in its booking. The booking's own status covers the paperwork for all of them.
+enum BookingItemStatus {
+  PENDING /// requested or quoted; still open to other clients
+  RESERVED /// locked by an approved booking, not delivered yet
+  ON_SITE /// handed over and working
+  RETURNED
+  CANCELLED
+}
+
 enum FleetCategory {
   LIGHT_COMMERCIAL
   MEDIUM_CARGO
@@ -75,8 +84,8 @@ model FleetItem {
   insuranceExpiry  DateTime?
   imageUrl         String?
 
-  bookings  Booking[]
-  auditLogs AuditLog[]
+  bookingItems BookingItem[]
+  auditLogs    AuditLog[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -84,17 +93,11 @@ model FleetItem {
   @@index([isBlacklisted, category])
 }
 
-// A unit is "leased" when it has a booking in APPROVED, PAID, ACTIVE or OVERDUE.
-// That is enforced twice: by a row lock in src/lib/booking-state-machine.ts, and by the
-// partial unique index "Booking_one_lock_per_fleet_item" created in the migration
-// (Prisma's schema language cannot express partial indexes).
 model Booking {
   id            String        @id @default(cuid())
   referenceCode String        @unique // LGS-2026-0418
   status        BookingStatus @default(PENDING_REVIEW)
-
-  fleetItemId String
-  fleetItem   FleetItem @relation(fields: [fleetItemId], references: [id], onDelete: Restrict)
+  items         BookingItem[]
 
   clientName   String
   companyName  String
@@ -103,14 +106,10 @@ model Booking {
   clientPhone  String? // E.164; required by the API; null only on migrated rows
   siteLocation String
 
-  durationMonths Int
-  startDate      DateTime? // target start date requested by the client
-  endDate        DateTime? // set at activation
-
-  monthlyRateSnapshot Int
-  mobilizationFee     Int?
-  vatAmount           Int? // null = VAT not applied
-  totalQuoteAmount    Int?
+  // Totals for every machine together. Set when a quote is sent, and kept in step if a machine is removed.
+  vatEnabled       Boolean @default(false)
+  vatAmount        Int? // null = VAT not applied
+  totalQuoteAmount Int?
 
   /// Receipt code that completed the upfront payment. Every receipt is in Payment.
   paymentReference String?   @unique
@@ -122,20 +121,13 @@ model Booking {
   termsAcceptedAt DateTime?
   termsVersion    String?
 
-  startMeterReading Float?
-  endMeterReading   Float?
-  handoverNotes     String?
-  staffNotes        String?
-  closureReason     String? // shown to the client on REJECTED / CANCELLED
+  staffNotes    String?
+  closureReason String? // shown to the client on REJECTED / CANCELLED
 
   quotedAt      DateTime?
   approvedAt    DateTime?
   holdExpiresAt DateTime?
-  activatedAt   DateTime?
-  completedAt   DateTime?
-
-  expiryReminderSentAt DateTime?
-  overdueAlertSentAt   DateTime?
+  completedAt   DateTime? // the last machine came back
 
   payments  Payment[]
   auditLogs AuditLog[]
@@ -144,8 +136,51 @@ model Booking {
   updatedAt DateTime @updatedAt
 
   @@index([status, createdAt])
-  @@index([status, endDate])
-  @@index([fleetItemId, status])
+}
+
+/// One machine in a booking, with its own dates, price and handover record.
+///
+/// A unit is "leased" while it has an item here that is RESERVED or ON_SITE. That is enforced twice: by
+/// a row lock in src/lib/booking-state-machine.ts, and by the partial unique index
+/// "BookingItem_one_lock_per_fleet_item" created in the migration (Prisma's schema language cannot
+/// express partial indexes).
+model BookingItem {
+  id          String            @id @default(cuid())
+  bookingId   String
+  booking     Booking           @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  fleetItemId String
+  fleetItem   FleetItem         @relation(fields: [fleetItemId], references: [id], onDelete: Restrict)
+  /// Order in which the client listed it.
+  position    Int               @default(0)
+  itemStatus  BookingItemStatus @default(PENDING)
+
+  startDate      DateTime? // target start date requested by the client
+  durationMonths Int
+  endDate        DateTime? // set at handover
+
+  monthlyRateSnapshot Int
+  mobilizationFee     Int? // null until quoted
+
+  activatedAt       DateTime? // handed over on site
+  startMeterReading Float?
+  /// { fuel, tyresOrTracks, hydraulics, notes } as signed for at handover.
+  dispatchCondition Json?
+  returnedAt        DateTime?
+  endMeterReading   Float?
+  returnCondition   Json?
+
+  /// Staff took this machine off a booking that carried on. Null when the whole booking was closed.
+  removedAt DateTime?
+
+  expiryReminderSentAt DateTime?
+  overdueAlertSentAt   DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([bookingId, position])
+  @@index([fleetItemId, itemStatus])
+  @@index([itemStatus, endDate])
 }
 
 /// One row per receipt. Separate from Booking because leases are paid monthly, and

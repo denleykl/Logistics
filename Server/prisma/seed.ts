@@ -59,6 +59,16 @@ const FLEET: Prisma.FleetItemCreateInput[] = [
     specs: { Year: '2021', Payload: '30 tonnes', 'Body volume': '20 m³', Axles: '6x4', Engine: '371 hp diesel' },
   },
   {
+    name: 'Sinotruk Howo Tipper',
+    category: 'HEAVY_HAULAGE',
+    registrationOrAssetCode: 'KDN 412J',
+    monthlyRateKes: 620_000,
+    estimatedMobilizationKes: 25_000,
+    meterUnit: 'KM',
+    currentMeterReading: 41_300,
+    specs: { Year: '2022', Payload: '30 tonnes', 'Body volume': '20 m³', Axles: '6x4', Engine: '371 hp diesel' },
+  },
+  {
     name: 'JCB 3CX Backhoe Loader',
     category: 'EARTHMOVING',
     registrationOrAssetCode: 'KHMA 318C',
@@ -80,14 +90,11 @@ const FLEET: Prisma.FleetItemCreateInput[] = [
   },
 ]
 
-/**
- * Removes the test unit KVF 20345. If a booking refers to it, the history is kept and the unit is
- * hidden instead. Skipped once it has specs, because then someone has made it a real unit.
- */
+/** Removes the test unit KVF 20345. If a booking refers to it, the history is kept and the unit is hidden instead. */
 async function removeTestUnit() {
-  const unit = await prisma.fleetItem.findUnique({ where: { registrationOrAssetCode: 'KVF 20345' }, include: { _count: { select: { bookings: true } } } })
-  if (!unit || Object.keys(unit.specs as object).length > 0) return
-  if (unit._count.bookings === 0) {
+  const unit = await prisma.fleetItem.findUnique({ where: { registrationOrAssetCode: 'KVF 20345' }, include: { _count: { select: { bookingItems: true } } } })
+  if (!unit) return
+  if (unit._count.bookingItems === 0) {
     await prisma.fleetItem.delete({ where: { id: unit.id } })
     console.log('Fleet: removed the test unit KVF 20345.')
   } else if (!unit.isBlacklisted) {

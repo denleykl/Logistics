@@ -19,7 +19,7 @@ export interface DescribedError {
 }
 
 export function describeError(error: unknown): DescribedError {
-  if (error instanceof HttpError) return { status: error.status, body: { error: error.message, code: error.code }, log: false }
+  if (error instanceof HttpError) return { status: error.status, body: { error: error.message, code: error.code, fields: error.fields }, log: false }
   if (error instanceof ZodError) {
     const fields: Record<string, string> = {}
     for (const issue of error.issues) fields[issue.path.join('.') || 'form'] ??= issue.message

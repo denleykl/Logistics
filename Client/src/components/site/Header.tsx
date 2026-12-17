@@ -10,7 +10,7 @@ const LINKS = [
 
 export default function Header() {
   return (
-    <header className="sticky top-0 z-20 bg-ink text-white">
+    <header className="sticky top-0 z-20 bg-ink text-white print:hidden">
       <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-8">
         <Link href="/" aria-label={`${business.name} home`}><Wordmark /></Link>
         <nav aria-label="Main" className="flex items-center gap-1 sm:gap-2">

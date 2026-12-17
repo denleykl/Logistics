@@ -13,12 +13,18 @@ test('phone numbers become +254', () => {
   for (const bad of ['', '0812345678', '071234567', '07123456789', '+15551234567', '+2540712345678']) assert.equal(normalizeKenyanPhone(bad), null, bad)
 })
 
-test("Kamau's quote adds up", () => {
-  const input = { monthlyRate: 720_000, months: 3, mobilizationFee: 40_000 }
-  assert.deepEqual(calculateQuote({ ...input, applyVat: false }), { rental: 2_160_000, subtotal: 2_200_000, vatAmount: null, total: 2_200_000 })
-  assert.deepEqual(calculateQuote({ ...input, applyVat: true }), { rental: 2_160_000, subtotal: 2_200_000, vatAmount: 352_000, total: 2_552_000 })
-  assert.equal(upfrontDue({ monthlyRateSnapshot: 720_000, mobilizationFee: 40_000, vatAmount: null }), 760_000)
-  assert.equal(upfrontDue({ monthlyRateSnapshot: 720_000, mobilizationFee: 40_000, vatAmount: 352_000 }), 881_600)
+test("Kamau's quote adds up, and so does one for several machines", () => {
+  const line = (monthlyRateSnapshot: number, durationMonths: number, mobilizationFee: number, removedAt: Date | null = null) => ({ monthlyRateSnapshot, durationMonths, mobilizationFee, removedAt })
+  const backhoe = line(720_000, 3, 40_000)
+  assert.deepEqual(calculateQuote([backhoe], false), { rental: 2_160_000, mobilization: 40_000, vatAmount: null, total: 2_200_000 })
+  assert.deepEqual(calculateQuote([backhoe], true), { rental: 2_160_000, mobilization: 40_000, vatAmount: 352_000, total: 2_552_000 })
+  assert.equal(upfrontDue({ vatEnabled: false, items: [backhoe] }), 760_000)
+  assert.equal(upfrontDue({ vatEnabled: true, items: [backhoe] }), 881_600)
+
+  const fleet = [backhoe, line(620_000, 1, 25_000), line(620_000, 6, 25_000)]
+  assert.equal(calculateQuote(fleet, true).total, Math.round((2_160_000 + 620_000 + 3_720_000 + 90_000) * 1.16))
+  assert.equal(upfrontDue({ vatEnabled: false, items: fleet }), 720_000 + 620_000 + 620_000 + 90_000)
+  assert.equal(upfrontDue({ vatEnabled: false, items: [...fleet, line(1_250_000, 1, 75_000, new Date())] }), 2_050_000, 'a removed machine costs nothing')
 })
 
 test('lease months are calendar months in Nairobi', () => {

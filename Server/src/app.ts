@@ -36,7 +36,7 @@ export function createApp() {
   /** The database is reachable and has the columns this version needs. */
   app.get('/health/ready', async (_req, res) => {
     try {
-      await prisma.booking.findFirst()
+      await prisma.booking.findFirst({ include: { items: true } })
       await prisma.fleetItem.findFirst()
       res.json({ ok: true })
     } catch (error) {

@@ -1,6 +1,6 @@
 import Dash from '@/components/ui/Dash'
 import StatusPill from '@/components/ui/StatusPill'
-import { clientNames, date, dateTime, kes, months } from '@/lib/format'
+import { clientNames, date, dateTime, kes, monthsRange } from '@/lib/format'
 import type { BookingRow, BookingStatus } from '@/lib/types'
 import { NEXT_STEP } from './bookingViews'
 
@@ -13,15 +13,19 @@ export interface BookingGroup {
 const DAY = 86_400_000
 const time = (iso: string | null) => (iso ? new Date(iso).getTime() : Infinity)
 
+/** The next end date among machines on site, or the first planned start before that. */
+const nextEnd = (b: BookingRow) => b.items.filter((i) => i.itemStatus === 'ON_SITE' && i.endDate).map((i) => i.endDate!).sort()[0] ?? null
+const firstStart = (b: BookingRow) => b.items.map((i) => i.startDate).filter((d) => d !== null).sort()[0] ?? null
+
 /** Most urgent first. Only when the whole group is loaded; otherwise the API's newest-first order stands. */
 function byUrgency({ status, items, total }: BookingGroup): BookingRow[] {
   if (items.length < total) return items
   const urgency: Partial<Record<BookingStatus, (b: BookingRow) => number>> = {
     PENDING_REVIEW: (b) => time(b.createdAt),
-    PAID: (b) => time(b.startDate),
+    PAID: (b) => time(firstStart(b)),
     APPROVED: (b) => time(b.holdExpiresAt),
-    OVERDUE: (b) => time(b.endDate),
-    ACTIVE: (b) => time(b.endDate),
+    OVERDUE: (b) => time(nextEnd(b)),
+    ACTIVE: (b) => time(nextEnd(b)),
   }
   const rank = urgency[status]
   return rank ? [...items].sort((a, b) => rank(a) - rank(b)) : items
@@ -34,16 +38,21 @@ function KeyDate({ b, now }: { b: BookingRow; now: number }) {
     const expired = time(b.holdExpiresAt) < now
     return <span className={expired ? 'font-semibold text-red' : ''}>{expired ? 'Hold expired' : 'Hold until'}<br />{dateTime(b.holdExpiresAt)}</span>
   }
-  if (b.status === 'OVERDUE' && b.endDate) {
-    const late = Math.max(1, Math.floor((now - time(b.endDate)) / DAY))
-    return <><span className="font-semibold text-red">{late} {late === 1 ? 'day' : 'days'} overdue</span><br /><span className="text-muted">Ended {date(b.endDate)}</span></>
+  const ends = nextEnd(b)
+  // Late from the moment it ends, even before the next automatic check marks the booking overdue.
+  if (ends && time(ends) < now) {
+    const late = Math.max(1, Math.floor((now - time(ends)) / DAY))
+    return <><span className="font-semibold text-red">{late} {late === 1 ? 'day' : 'days'} overdue</span><br /><span className="text-muted">Ended {date(ends)}</span></>
   }
-  if (b.status === 'ACTIVE' && b.endDate) {
-    const left = daysTo(b.endDate)
-    return <>Ends {date(b.endDate)}<br /><span className={left <= 7 ? 'font-semibold text-amber-text' : 'text-muted'}>{left} {left === 1 ? 'day' : 'days'} left</span></>
+  const waiting = b.items.filter((i) => i.itemStatus === 'RESERVED').length
+  if (b.status === 'ACTIVE' && waiting > 0) return <><span className="font-semibold text-amber-text">{waiting} still to deliver</span><br /><span className="text-muted">{ends ? `First ends ${date(ends)}` : ''}</span></>
+  if (b.status === 'ACTIVE' && ends) {
+    const left = daysTo(ends)
+    return <>{b.items.length > 1 ? 'Next ends' : 'Ends'} {date(ends)}<br /><span className={left <= 7 ? 'font-semibold text-amber-text' : 'text-muted'}>{left} {left === 1 ? 'day' : 'days'} left</span></>
   }
   if (b.status === 'COMPLETED' || b.status === 'REJECTED' || b.status === 'CANCELLED') return <span className="text-muted">Requested<br />{date(b.createdAt)}</span>
-  return b.startDate ? <>Wanted from<br />{date(b.startDate)}</> : <Dash label="No start date" />
+  const start = firstStart(b)
+  return start ? <>Wanted from<br />{date(start)}</> : <Dash label="No start date" />
 }
 
 interface Props {
@@ -82,11 +91,11 @@ export default function BookingTable({ groups, now, plain = false, onOpen, onSho
               <tr key={b.id} onClick={() => onOpen(b.id)} className="cursor-pointer hover:bg-paper">
                 <td><button type="button" className="link font-bold whitespace-nowrap">{b.referenceCode}</button></td>
                 <td><span className="font-semibold">{client.main}</span>{client.contact && <><br /><span className="text-muted">{client.contact}</span></>}</td>
-                <td>{b.fleetItem.name}<br /><span className="plate mt-1 text-xs">{b.fleetItem.registrationOrAssetCode}</span></td>
+                <td>{b.items[0].fleetItem.name}<br /><span className="plate mt-1 text-xs">{b.items[0].fleetItem.registrationOrAssetCode}</span>{b.items.length > 1 && <span className="ml-2 font-semibold whitespace-nowrap">+ {b.items.length - 1} more</span>}</td>
                 <td>{b.siteLocation}</td>
                 <td>
-                  <span className="font-semibold">{kes(b.totalQuoteAmount ?? b.monthlyRateSnapshot * b.durationMonths)}</span><br />
-                  <span className="text-muted">{b.amountPaid ? `${kes(b.amountPaid)} paid` : `${months(b.durationMonths)}${b.totalQuoteAmount === null ? ', estimate' : ''}`}</span>
+                  <span className="font-semibold">{kes(b.totalQuoteAmount ?? b.items.reduce((sum, i) => sum + i.monthlyRateSnapshot * i.durationMonths, 0))}</span><br />
+                  <span className="text-muted">{b.amountPaid ? `${kes(b.amountPaid)} paid` : `${monthsRange(b.items)}${b.totalQuoteAmount === null ? ', estimate' : ''}`}</span>
                 </td>
                 <td><KeyDate b={b} now={now} /></td>
               </tr>

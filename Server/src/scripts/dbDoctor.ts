@@ -11,12 +11,13 @@ import { poolConfig } from '../lib/prisma-config'
  * prints the exact commands that bring the two back in line.
  */
 const MIGRATIONS = readdirSync(join(__dirname, '../../prisma/migrations')).filter((name) => /^\d{14}_/.test(name)).sort()
-const [INIT, LEASING, DRY_LEASE, INQUIRIES] = MIGRATIONS
+const [INIT, LEASING, DRY_LEASE, INQUIRIES, ITEMS] = MIGRATIONS
 
 /** Columns that exist only after each migration. */
 const FINGERPRINTS: [migration: string, columns: string[]][] = [
+  [ITEMS, ['BookingItem.fleetItemId', 'BookingItem.removedAt', 'Booking.vatEnabled']],
   [INQUIRIES, ['Inquiry.handledAt']],
-  [DRY_LEASE, ['FleetItem.registrationOrAssetCode', 'Booking.fleetItemId', 'Booking.termsVersion', 'Payment.mpesaOrBankRef', 'AuditLog.action', 'StaffUser.isActive', 'ReferenceCounter.lastValue']],
+  [DRY_LEASE, ['FleetItem.registrationOrAssetCode', 'Booking.termsVersion', 'Payment.mpesaOrBankRef', 'AuditLog.action', 'StaffUser.isActive', 'ReferenceCounter.lastValue']],
   [LEASING, ['Booking.referenceCode', 'Booking.leaseMonths', 'Booking.heldFromStatus', 'Vehicle.monthlyRate', 'Vehicle.category', 'Driver.status', 'PaymentTransaction.transactionCode', 'ActivityLog.action', 'NotificationLog.event', 'BookingStatusHistory.from']],
   [INIT, ['Booking.customerName', 'Vehicle.plate', 'Driver.name', 'StaffUser.passwordHash']],
 ]
@@ -95,9 +96,9 @@ async function main() {
     if (unrecorded.length) fixes.push(...unrecorded.map((m) => `npx prisma migrate resolve --applied ${m}`))
 
     if (reached.length === MIGRATIONS.length && !fixes.length) {
-      const { rowCount } = await db.query(`select 1 from pg_indexes where schemaname = 'public' and indexname = 'Booking_one_lock_per_fleet_item'`)
+      const { rowCount } = await db.query(`select 1 from pg_indexes where schemaname = 'public' and indexname = 'BookingItem_one_lock_per_fleet_item'`)
       if (!rowCount) {
-        heading('The double-booking index is missing (it is not created by `db push`). Run section 4 of the last migration.sql in the SQL editor.')
+        heading('The double-booking index is missing (it is not created by `db push`). Copy the CREATE UNIQUE INDEX statement from prisma/migrations/20261217090000_booking_items/migration.sql into the SQL editor and run it.')
         return
       }
       const staff = await db.query<{ n: number }>('select count(*)::int as n from "StaffUser" where "isActive"')
