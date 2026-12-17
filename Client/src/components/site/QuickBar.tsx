@@ -2,8 +2,8 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { whatsappLink } from '@/lib/business'
 import { useQuoteList } from '@/lib/quote-list'
+import { useBusiness } from './BusinessProvider'
 import SectionLink from './SectionLink'
 
 /** Pages for people who are still choosing. Someone following a booking does not need to be sold to. */
@@ -15,6 +15,7 @@ const PAGES = ['/', '/fleet', '/terms']
  */
 export default function QuickBar() {
   const pathname = usePathname()
+  const { whatsappLink } = useBusiness()
   const onFleet = pathname === '/fleet'
   const listed = useQuoteList().length > 0
   if (!PAGES.includes(pathname) || (onFleet && listed)) return null

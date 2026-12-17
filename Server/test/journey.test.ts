@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
-import { migrate, query, resetDatabase, RULES, startApp } from './harness'
+import { fixSettings, migrate, query, resetDatabase, RULES, startApp } from './harness'
 
 type App = Awaited<ReturnType<typeof startApp>>
 let app: App
@@ -701,7 +701,7 @@ test('the draft agreement stays with staff until it is switched on', async () =>
 })
 
 test('changing the VAT, credit or delivery rules never touches a booking that is already quoted or paid', async () => {
-  const { rules } = await import('../src/lib/rules')
+  const { rules } = await import('../src/settings')
   const { clientMessage, renderText } = await import('../src/lib/notifications')
   const { withItems } = await import('../src/lib/booking-state-machine')
   const { prisma } = await import('../src/lib/prisma')
@@ -728,7 +728,7 @@ test('changing the VAT, credit or delivery rules never touches a booking that is
   Object.assign(rules, { vatRate: 0.18, deliveryBasis: 'ROUND_TRIP', breakdownCreditDivisor: 26 })
   try {
     assert.deepEqual(await picture(), before)
-    assert.deepEqual((await detail(quoted.id)).currentRules, { ...rules, deliveryTerm: 'delivery and collection' })
+    assert.deepEqual((await detail(quoted.id)).currentRules, { vatRate: 0.18, deliveryBasis: 'ROUND_TRIP', deliveryTerm: 'delivery and collection', breakdownCreditDivisor: 26, maxHireMonths: 36, reminderDays: 7 })
 
     // Everything that works out money again later still uses the booking's own rules.
     const ago = (days: number) => dayOf(new Date(Date.now() - days * DAY).toISOString())
@@ -804,6 +804,51 @@ test('a booking keeps the agreement it accepted, and is never shown another one'
   for (const [ref, version] of [['LGS-2020-0001', null], ['LGS-2020-0002', 'DL-1999.1']] as const) {
     const old = await track(ref, trackingKey(ref))
     assert.deepEqual([old.access, old.termsVersion, old.terms], ['full', version, null])
+  }
+})
+
+test('hire and extension limits come from the rules, and are the same limit', async () => {
+  const { rules } = await fixSettings()
+  const unit = await addUnit()
+  const ask = async (durationMonths: number) => app.call('POST', '/api/quote', request([machine(unit, { durationMonths })]))
+  const b = await bookingAt('ACTIVE')
+  const extend = async (months: number) => onItem(b.id, 'extend', { months, endDate: (await detail(b.id)).items[0].endDate })
+  assert.deepEqual((await app.call('GET', '/api/site')).body.rules, { minHireMonths: 1, maxHireMonths: 36 })
+  assert.equal((await ask(37)).body.fields['items.0.durationMonths'], 'For leases over 36 months, please contact us.')
+  assert.equal((await extend(37)).body.fields.months, 'Add 36 months at most.')
+  assert.equal((await ask(36)).status, 201)
+  assert.equal((await extend(36)).status, 200)
+  Object.assign(rules, { minHireMonths: 2, maxHireMonths: 6, maxMachinesPerRequest: 1 })
+  try {
+    assert.equal((await detail(b.id)).currentRules.maxHireMonths, 6)
+    assert.equal((await ask(1)).body.fields['items.0.durationMonths'], 'The minimum lease is 2 months.')
+    assert.deepEqual([(await ask(7)).status, (await extend(7)).status, (await extend(1)).status], [400, 400, 200])
+    assert.match((await app.call('POST', '/api/quote', request([machine(unit, { durationMonths: 2 }), machine(await addUnit(), { durationMonths: 2 })]))).body.fields.items, /more than 1 machines/)
+  } finally {
+    Object.assign(rules, RULES)
+  }
+})
+
+test('a demonstration says so wherever it shows how to pay', async () => {
+  const { business } = await fixSettings()
+  const { clientMessage, renderHtml, renderText } = await import('../src/lib/notifications')
+  const { withItems } = await import('../src/lib/booking-state-machine')
+  const { prisma } = await import('../src/lib/prisma')
+  const b = await bookingAt('APPROVED')
+  const booking = await prisma.booking.findUniqueOrThrow({ where: { id: b.id }, include: withItems })
+  const pay = async () => (await app.call('GET', `/api/quote/${b.ref}`, undefined, { 'x-tracking-key': b.key })).body.paymentInstructions
+  assert.equal((await pay()).demoNote, null)
+  assert.match(clientMessage('APPROVED', booking).sms, /Paybill 222222, Acc LGS-/)
+  assert.ok(!/demonstration/i.test(renderHtml(clientMessage('APPROVED', booking))))
+  business.demo = true
+  try {
+    assert.match((await pay()).demoNote, /not real/)
+    const message = clientMessage('APPROVED', booking)
+    assert.match(renderText(message), /demonstration[\s\S]*M-Pesa Paybill/)
+    assert.match(message.sms, /please do not pay/)
+    assert.ok(!message.sms.includes('222222'))
+  } finally {
+    business.demo = false
   }
 })
 

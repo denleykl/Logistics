@@ -5,7 +5,7 @@ import Machine from '@/components/ui/Machine'
 import Notice from '@/components/ui/Notice'
 import StatusPill from '@/components/ui/StatusPill'
 import { capitalise, clientNames, date, dateTime, kes, meter, months, percent } from '@/lib/format'
-import type { FullBooking, LimitedBooking, NextPayment, PaymentInstructions, TrackedBooking, TrackedMachine } from '@/lib/types'
+import type { Business, FullBooking, LimitedBooking, NextPayment, PaymentInstructions, TrackedBooking, TrackedMachine } from '@/lib/types'
 import BookingDocument, { documentName } from './BookingDocument'
 import BookingProgress from './BookingProgress'
 import { breakdownText } from './breakdownText'
@@ -89,6 +89,7 @@ function HowToPay({ pay, due, delivery, next, reserved, several }: { pay: Paymen
   return (
     <section className="bg-white p-5 sm:p-7">
       <h2 className="title text-xl">How to pay</h2>
+      {pay.demoNote && <Notice className="mt-3" tone="warning">{pay.demoNote}</Notice>}
       {due > 0 && <p className="mt-1 text-muted">Pay <strong className="tabular text-ink">{kes(due)}</strong> (first month plus {delivery}{several && ', for all your machines together'}) before delivery.{!reserved && ` To keep your money safe, please pay only after we confirm that ${several ? 'your machines are' : 'the machine is'} reserved for you.`}</p>}
       {next && <p className="mt-1 text-muted">{next.late ? 'Due since' : 'Your next payment is due by'} {date(next.dueDate)}: <strong className="tabular text-ink">{kes(next.amountKes)}</strong>.</p>}
       {!pay.mpesa && !pay.bank && (
@@ -202,7 +203,7 @@ function Full({ booking: b }: { booking: FullBooking }) {
   )
 }
 
-export default function BookingView({ booking }: { booking: TrackedBooking }) {
+export default function BookingView({ booking, business }: { booking: TrackedBooking; business: Business }) {
   return (
     <>
       <div className="print:hidden">
@@ -213,7 +214,7 @@ export default function BookingView({ booking }: { booking: TrackedBooking }) {
         {booking.access === 'full' ? <Full booking={booking} /> : <Limited booking={booking} />}
         <p className="mt-10"><Link href="/fleet" className="link font-semibold">See the rest of the fleet</Link></p>
       </div>
-      {booking.access === 'full' && <BookingDocument booking={booking} />}
+      {booking.access === 'full' && <BookingDocument booking={booking} business={business} />}
     </>
   )
 }

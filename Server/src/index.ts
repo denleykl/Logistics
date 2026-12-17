@@ -5,12 +5,15 @@ import { AgreementError, liveAgreement } from './lib/agreements'
 import { startLeaseExpiryWorker } from './lib/lease-expiry'
 import { flushNotifications } from './lib/notifications'
 import { prisma } from './lib/prisma'
+import { disagreements } from './lib/rule-check'
 import { describeError } from './middleware/errors'
+import { business, rules } from './settings'
 
 /** Nothing starts while the agreement files disagree with what clients have accepted. */
 async function checkAgreement() {
   try {
-    await liveAgreement()
+    const agreement = await liveAgreement()
+    for (const text of disagreements(agreement, rules)) console.warn(`[rules] ${text}`)
   } catch (error) {
     if (!(error instanceof AgreementError)) return // The database is not answering. It may come back, and checkDatabase() says what to fix.
     console.error(`\nThe server cannot start. ${error.message}\n`)
@@ -42,6 +45,9 @@ async function shutdown() {
 }
 process.on('SIGINT', shutdown)
 process.on('SIGTERM', shutdown)
+
+if (business.demo) console.warn('[settings] Running with made-up contact and payment details. A real company sets its own in content/business.ts.')
+else if (!business.payments.paybill && !business.payments.bankAccountNumber) console.warn('[settings] No payment details set: quotes will ask clients to wait until you send them.')
 
 void checkAgreement().then(() => {
   if (closing) return

@@ -1,5 +1,6 @@
 import type { AgreementVersion } from '@prisma/client'
 import { config } from '../config'
+import { rules } from '../settings'
 import { hashOf, readAgreementFiles, type Terms } from './agreement-files'
 import { prisma } from './prisma'
 
@@ -20,7 +21,7 @@ const termsOf = ({ version, effectiveDate, summary, sections }: AgreementVersion
 })
 
 /** Checks every stored agreement against its file, puts the live one in the table if it is new, and returns it. */
-export async function checkAgreements(liveVersion = config.termsVersion, folder = config.agreementsDir): Promise<Terms> {
+export async function checkAgreements(liveVersion = rules.liveAgreement, folder = config.agreementsDir): Promise<Terms> {
   const files = readAgreementFiles(folder)
   const stored = new Map((await prisma.agreementVersion.findMany()).map((row) => [row.version, row]))
 
@@ -32,7 +33,7 @@ export async function checkAgreements(liveVersion = config.termsVersion, folder 
     if (row ? !file || hashOf(file.terms) !== row.contentHash : version === liveVersion && !file) {
       throw new AgreementError(
         row
-          ? `${version} went live on ${row.publishedAt.toISOString().slice(0, 10)}, so its wording is locked, but content/agreements/${version}.md has changed since.${problem ? ` (${problem})` : ''}\n  1. Copy your new wording into a new file with a new version name.\n  2. Put ${version}.md back as it was. If you have not committed the change, run: git checkout -- Server/content/agreements/${version}.md\n  3. When the new version is approved, set TERMS_VERSION in Server/.env to its name.`
+          ? `${version} went live on ${row.publishedAt.toISOString().slice(0, 10)}, so its wording is locked, but content/agreements/${version}.md has changed since.${problem ? ` (${problem})` : ''}\n  1. Copy your new wording into a new file with a new version name.\n  2. Put ${version}.md back as it was. If you have not committed the change, run: git checkout -- Server/content/agreements/${version}.md\n  3. When the new version is approved, set liveAgreement in content/rules.ts to its name.`
           : `The live agreement cannot be read. ${problem}`,
       )
     }
@@ -44,7 +45,7 @@ export async function checkAgreements(liveVersion = config.termsVersion, folder 
   const draft = files.find((f) => f.version === liveVersion)?.file
   if (!draft) {
     const known = [...new Set([...files.map((f) => f.version), ...stored.keys()])]
-    throw new AgreementError(`TERMS_VERSION in Server/.env is "${liveVersion}", but the versions are ${known.join(', ') || 'none'}.`)
+    throw new AgreementError(`liveAgreement in content/rules.ts is "${liveVersion}", but the versions are ${known.join(', ') || 'none'}.`)
   }
   const { effectiveDate, summary, sections } = draft.terms
   // Two servers may start together. Whoever is second keeps the first one's copy, after checking that it is the same.

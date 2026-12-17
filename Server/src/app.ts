@@ -11,6 +11,7 @@ import fleetRoutes from './routes/fleet'
 import inquiryRoutes from './routes/inquiries'
 import quoteRoutes from './routes/quote'
 import termsRoutes from './routes/terms'
+import { publicSite } from './settings'
 
 const loginLimit = (limit: number, key?: 'email') =>
   rateLimit({
@@ -47,6 +48,10 @@ export function createApp() {
     }
   })
 
+  /** The business details and limits the website shows. From content/, so it works without the database. */
+  app.get('/api/site', (_req, res) => {
+    res.set('Cache-Control', 'no-store').json(publicSite())
+  })
   app.use('/api/quote', quoteRoutes)
   // Limited per address and per account, so rotating addresses does not help guess one password.
   app.use('/api/auth/login', loginLimit(30), loginLimit(10, 'email'))

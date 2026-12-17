@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import Dialog, { DialogFooter } from '@/components/ui/Dialog'
 import Field from '@/components/ui/Field'
 import Notice from '@/components/ui/Notice'
@@ -21,14 +21,7 @@ function textToSpecs(text: string): { specs: Record<string, string>; badLine: st
   return { specs, badLine: null }
 }
 
-/** Usual monthly rates in Nairobi, to catch a wrong type or a missing zero. A guide, not a limit. */
-const TYPICAL_RATES: Record<FleetCategory, [low: number, high: number]> = {
-  LIGHT_COMMERCIAL: [180_000, 240_000],
-  MEDIUM_CARGO: [320_000, 420_000],
-  HEAVY_HAULAGE: [550_000, 700_000],
-  EARTHMOVING: [650_000, 800_000],
-  HEAVY_EXCAVATION: [1_100_000, 1_450_000],
-}
+type Rates = Record<FleetCategory, [low: number, high: number]>
 
 const Group = ({ title, children }: { title: string; children: ReactNode }) => (
   <fieldset>
@@ -67,10 +60,15 @@ export default function FleetForm({ item, onClose, onDone }: { item: FleetListIt
     await onDone()
   })
 
-  const typical = TYPICAL_RATES[form.category]
+  const [usual, setUsual] = useState<Rates | null>(null)
+  useEffect(() => {
+    // Only a hint, so the form works without it.
+    staffSend<Rates>('fleet/usual-rates').then(setUsual, () => {})
+  }, [])
+  const typical = usual?.[form.category]
   const rate = parseNumber(form.monthlyRateKes)
-  const unusual = rate > 0 && (rate < typical[0] * 0.7 || rate > typical[1] * 1.3)
-  const rateHint = `${CATEGORIES[form.category]} usually go for ${kes(typical[0])} to ${kes(typical[1])}`
+  const unusual = typical !== undefined && rate > 0 && (rate < typical[0] * 0.7 || rate > typical[1] * 1.3)
+  const rateHint = typical && `${CATEGORIES[form.category]} usually go for ${kes(typical[0])} to ${kes(typical[1])}`
 
   return (
     <Dialog variant="drawer" title={item ? `Edit ${item.name}` : 'Add a unit'} description={item?.lockedBy ? `Held by ${item.lockedBy.referenceCode}. Rate changes apply to new requests only.` : undefined} onClose={onClose}>

@@ -1,6 +1,5 @@
-import { business } from '@/lib/business'
 import { capitalise, date, dateTime, kes, months, percent } from '@/lib/format'
-import type { FullBooking, TrackedMachine } from '@/lib/types'
+import type { Business, FullBooking, TrackedMachine } from '@/lib/types'
 import { breakdownText } from './breakdownText'
 import Wordmark from './Wordmark'
 
@@ -16,7 +15,7 @@ function dates(m: TrackedMachine) {
 }
 
 /** The A4 version of a booking. Hidden on screen, and the only thing that prints. */
-export default function BookingDocument({ booking: b }: { booking: FullBooking }) {
+export default function BookingDocument({ booking: b, business }: { booking: FullBooking; business: Business }) {
   const { quote, paymentInstructions: pay } = b
   const balance = quote ? quote.total - b.amountPaid : 0
   const dueNow = quote ? Math.max(0, quote.upfrontDue - b.amountPaid) : 0
@@ -88,6 +87,7 @@ export default function BookingDocument({ booking: b }: { booking: FullBooking }
       {showPayment && (
         <section className="mt-7">
           <h2 className="font-bold">How to pay</h2>
+          {pay.demoNote && <p className="font-semibold">{pay.demoNote}</p>}
           {b.status === 'QUOTED' && <p>Please pay only after we confirm that your {b.machines.length === 1 ? 'machine is' : 'machines are'} reserved for you.</p>}
           {pay.mpesa && <p>M-Pesa Paybill {pay.mpesa.paybill}, account number {pay.accountReference}</p>}
           {pay.bank && <p>{[pay.bank.bankName, pay.bank.branch].filter(Boolean).join(', ') || 'Bank transfer'}: {pay.bank.accountName}, account {pay.bank.accountNumber}{pay.bank.swift && `, SWIFT ${pay.bank.swift}`}, reference {pay.accountReference}</p>}

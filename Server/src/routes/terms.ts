@@ -1,8 +1,8 @@
 import { Router } from 'express'
-import { config } from '../config'
 import { newestAgreement } from '../lib/agreements'
 import { HttpError } from '../lib/errors'
 import { requireAuth } from '../middleware/requireAuth'
+import { rules } from '../settings'
 
 const router = Router()
 
@@ -10,7 +10,7 @@ const router = Router()
 router.get('/', requireAuth, (_req, res) => {
   const newest = newestAgreement()
   if (!newest?.file) throw new HttpError(422, newest ? `The draft cannot be read. ${newest.problem}` : 'There are no agreements in Server/content/agreements.', 'AGREEMENT_UNREADABLE')
-  const live = config.termsVersion
+  const live = rules.liveAgreement
   res.json({ live, newest: newest.file.terms, isDraft: newest.version !== live, questions: newest.file.questions })
 })
 

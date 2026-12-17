@@ -3,10 +3,11 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import Field from '@/components/ui/Field'
 import Notice from '@/components/ui/Notice'
-import { business } from '@/lib/business'
 import { send, type RequestError } from '@/lib/request'
+import { useBusiness } from './BusinessProvider'
 
 export default function CallbackForm() {
+  const { hours } = useBusiness()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<RequestError | null>(null)
   const [sent, setSent] = useState<{ name: string; phone: string } | null>(null)
@@ -44,7 +45,7 @@ export default function CallbackForm() {
       <div className="border-t-4 border-amber bg-white p-6 sm:p-8">
         <h3 ref={doneRef} tabIndex={-1} className="title text-2xl outline-none">Thank you, {sent.name.trim().split(/\s+/)[0]}</h3>
         <p className="mt-3 text-lg">We have your message and will call you on <strong className="tabular whitespace-nowrap">{sent.phone}</strong>.</p>
-        {business.hours && <p className="mt-2 text-muted">Dispatch hours: {business.hours}</p>}
+        {hours && <p className="mt-2 text-muted">Dispatch hours: {hours}</p>}
         <button type="button" onClick={() => setSent(null)} className="link mt-6 font-semibold">Send another message</button>
       </div>
     )

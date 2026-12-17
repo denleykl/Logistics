@@ -25,13 +25,13 @@ function State({ item, now, paid }: { item: BookingItem; now: number; paid: bool
   }
 }
 
-/** How far the rent is paid. Coloured from a week before the next month starts. */
-function Paid({ item, now }: { item: BookingItem; now: number }) {
+/** How far the rent is paid. Coloured from the day the client is reminded. */
+function Paid({ item, now, reminderDays }: { item: BookingItem; now: number; reminderDays: number }) {
   if (item.itemStatus !== 'ON_SITE' || !item.paidThroughDate) return null
   if (item.paidMonths >= item.durationMonths) return <p>Fully paid</p>
   const left = daysBetween(new Date(now), item.paidThroughDate)
-  const tone = left < 0 ? 'font-semibold text-red' : left <= 7 ? 'font-semibold text-amber-text' : ''
-  return <p className={tone}>{left < 0 ? `Payment late since ${date(item.paidThroughDate)}` : left <= 7 ? `Next month due ${date(item.paidThroughDate)}` : `Paid through ${date(item.paidThroughDate)}`}</p>
+  const tone = left < 0 ? 'font-semibold text-red' : left <= reminderDays ? 'font-semibold text-amber-text' : ''
+  return <p className={tone}>{left < 0 ? `Payment late since ${date(item.paidThroughDate)}` : left <= reminderDays ? `Next month due ${date(item.paidThroughDate)}` : `Paid through ${date(item.paidThroughDate)}`}</p>
 }
 
 /** Papers that run out before the lease does. Silent when all is well or nothing is recorded. */
@@ -153,7 +153,7 @@ export default function MachineRow({ booking, item, now, onDone, onOpen, rate, c
           <div className="tabular flex flex-wrap gap-x-4 text-sm text-muted">
             <p><State item={item} now={now} paid={onTheGround} /></p>
             {rate ?? (!onTheGround && <p>{kes(item.monthlyRateSnapshot)}/month{item.mobilizationFee !== null && <> + {kes(item.mobilizationFee)} delivery</>}</p>)}
-            <Paid item={item} now={now} />
+            <Paid item={item} now={now} reminderDays={booking.currentRules.reminderDays} />
             {item.startMeterReading !== null && item.itemStatus !== 'ON_SITE' && <p>Meter {meter(item.startMeterReading, unit.meterUnit)} at delivery{item.endMeterReading !== null && <>, {meter(item.endMeterReading, unit.meterUnit)} at return</>}</p>}
           </div>
         </div>

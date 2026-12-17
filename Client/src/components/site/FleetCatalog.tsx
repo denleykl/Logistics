@@ -3,14 +3,14 @@
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { useState } from 'react'
 import { Pill } from '@/components/ui/StatusPill'
-import { CATEGORIES, deliveryLabel, kes } from '@/lib/format'
+import { CATEGORIES, kes } from '@/lib/format'
 import { quoteList, useQuoteList } from '@/lib/quote-list'
-import type { CatalogItem, FleetCategory, Terms } from '@/lib/types'
+import type { CatalogItem, FleetCategory, Site, Terms } from '@/lib/types'
 import MachinePhoto from './MachinePhoto'
 import QuoteDialog from './QuoteDialog'
 import SectionLink from './SectionLink'
 
-export default function FleetCatalog({ items, terms }: { items: CatalogItem[]; terms: Terms }) {
+export default function FleetCatalog({ items, terms, limits }: { items: CatalogItem[]; terms: Terms; limits: Site['rules'] }) {
   const router = useRouter()
   const pathname = usePathname()
   // The category lives in the address, so the homepage, an advert or a WhatsApp message can link straight to it.
@@ -71,7 +71,7 @@ export default function FleetCatalog({ items, terms }: { items: CatalogItem[]; t
                     <span className="plate mt-0.5 text-sm">{item.registrationOrAssetCode}</span>
                   </div>
                   <p className="tabular mt-2"><span className="title text-2xl">{kes(item.monthlyRateKes)}</span> <span className="text-muted">a month, before VAT</span></p>
-                  {item.estimatedMobilizationKes > 0 && <p className="tabular text-[0.9375rem]">{deliveryLabel(item.category)} from {kes(item.estimatedMobilizationKes)}</p>}
+                  {item.estimatedMobilizationKes > 0 && <p className="tabular text-[0.9375rem]">{item.deliveryLabel} from {kes(item.estimatedMobilizationKes)}</p>}
                   <dl className="mt-4 grid grid-cols-2 border-t border-line pt-4 gap-x-5 gap-y-2 text-[0.9375rem]">
                     {Object.entries(item.specs).map(([label, value]) => (
                       <div key={label}>
@@ -118,6 +118,7 @@ export default function FleetCatalog({ items, terms }: { items: CatalogItem[]; t
         <QuoteDialog
           machines={picked}
           terms={terms}
+          limits={limits}
           onClose={() => {
             setQuoting(false)
             router.refresh()

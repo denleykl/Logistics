@@ -23,6 +23,8 @@ export interface CatalogItem {
   specs: Record<string, string>
   monthlyRateKes: number
   estimatedMobilizationKes: number
+  /** What the delivery price covers: "One-way low-bed delivery". */
+  deliveryLabel: string
   imageUrl: string | null
   availability: 'AVAILABLE' | 'LEASED'
 }
@@ -32,6 +34,8 @@ export interface PaymentInstructions {
   mpesa: { paybill: string; limitNote: string } | null
   bank: { bankName: string | null; branch: string | null; accountName: string; accountNumber: string; swift: string | null } | null
   contact: { phone: string | null; email: string | null }
+  /** Set while these details are made up. Show it wherever they are shown. */
+  demoNote: string | null
 }
 
 interface TrackedBase {
@@ -108,6 +112,28 @@ export interface FullBooking extends TrackedBase {
   termsAcceptedAt: string | null
 }
 export type TrackedBooking = LimitedBooking | FullBooking
+
+// --- The business -----------------------------------------------------------
+
+/** From Server/content/business.ts. Anything the company left out is '' or null, and is then not shown. */
+export interface Business {
+  name: string
+  phone: string
+  email: string
+  yard: string
+  hours: string
+  mapUrl: string
+  heroPhoto: string
+  phoneLink: string | null
+  whatsappLink: string | null
+  /** Set while the details are made up, to show next to them. */
+  demoNote: string | null
+  exampleReference: string
+}
+export interface Site {
+  business: Business
+  rules: { minHireMonths: number; maxHireMonths: number }
+}
 
 // --- Staff ------------------------------------------------------------------
 
@@ -229,8 +255,8 @@ export interface BookingDetail extends Omit<BookingRow, 'items'> {
   /** Machines were swapped or removed after the quote went out. */
   changedSinceQuote: boolean
   trackingKey: string
-  /** Today's rules, which sending the quote now would fix on this booking. */
-  currentRules: { vatRate: number; deliveryBasis: 'ONE_WAY' | 'ROUND_TRIP'; deliveryTerm: string; breakdownCreditDivisor: number }
+  /** Today's rules: what sending the quote now would fix on this booking, and the limits these forms work within. */
+  currentRules: { vatRate: number; deliveryBasis: 'ONE_WAY' | 'ROUND_TRIP'; deliveryTerm: string; breakdownCreditDivisor: number; maxHireMonths: number; reminderDays: number }
   nextStatuses: BookingStatus[]
 }
 

@@ -4,7 +4,8 @@ import BookingView from '@/components/site/BookingView'
 import TrackForm from '@/components/site/TrackForm'
 import Notice from '@/components/ui/Notice'
 import { readApi } from '@/lib/api-server'
-import type { TrackedBooking } from '@/lib/types'
+import { readBusiness } from '@/lib/site'
+import type { Site, TrackedBooking } from '@/lib/types'
 
 export const metadata: Metadata = { title: 'Your booking', robots: { index: false, follow: false } }
 
@@ -13,15 +14,17 @@ type Props = PageProps<'/quote/[referenceCode]'>
 async function Booking({ params, searchParams }: Props) {
   const { referenceCode } = await params
   const { k } = await searchParams
+  const details = readApi<Site>('/api/site')
   const { data, error } = await readApi<TrackedBooking>(`/api/quote/${encodeURIComponent(decodeURIComponent(referenceCode))}`, {
     headers: typeof k === 'string' && /^[\w-]{1,64}$/.test(k) ? { 'X-Tracking-Key': k } : {},
   })
-  if (data) return <BookingView booking={data} />
+  // Asked for now rather than taken from the kept copy, because a printed quote must carry today's contacts.
+  if (data) return <BookingView booking={data} business={(await details).data?.business ?? (await readBusiness())} />
   if (error === 404) {
     return (
       <>
         <h1 className="display text-4xl">No booking with that reference</h1>
-        <p className="mt-4 mb-8 max-w-[55ch] text-lg text-muted">Check the reference in your email or SMS. It looks like LGS-2026-0418.</p>
+        <p className="mt-4 mb-8 max-w-[55ch] text-lg text-muted">Check the reference in your email or SMS. It looks like {(await readBusiness()).exampleReference}.</p>
         <div className="max-w-md"><TrackForm /></div>
       </>
     )

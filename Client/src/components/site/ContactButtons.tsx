@@ -1,11 +1,13 @@
-import { business, phoneLink, whatsappLink } from '@/lib/business'
+import type { Business } from '@/lib/types'
+import PhoneNumber from './PhoneNumber'
 
-/** Call and WhatsApp buttons. Renders nothing until a number is set in lib/business.ts. */
-export default function ContactButtons({ className }: { className: string }) {
+/** Call and WhatsApp buttons, for whichever numbers there are. */
+export default function ContactButtons({ business, className }: { business: Business; className: string }) {
   return (
     <>
-      {whatsappLink && <a href={whatsappLink} target="_blank" rel="noopener" className={`btn px-6 text-lg ${className}`}>WhatsApp us</a>}
-      {phoneLink && <a href={phoneLink} className={`btn tabular px-6 text-lg ${className}`}>Call {business.phone}</a>}
+      {business.whatsappLink && <a href={business.whatsappLink} target="_blank" rel="noopener" className={`btn px-6 text-lg ${className}`}>WhatsApp us</a>}
+      {/* Only something that can be pressed looks like a button. */}
+      <PhoneNumber business={business} prefix={business.phoneLink ? 'Call ' : 'Phone: '} className={business.phoneLink ? `btn px-6 text-lg ${className}` : 'self-center text-lg font-semibold'} />
     </>
   )
 }

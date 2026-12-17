@@ -5,6 +5,7 @@ import { conflict, notFound } from '../lib/errors'
 import { prisma } from '../lib/prisma'
 import { blacklistSchema, createFleetSchema, updateFleetSchema } from '../lib/validation'
 import { requireAuth, staffOf } from '../middleware/requireAuth'
+import { rules } from '../settings'
 
 const router = Router()
 router.use(requireAuth)
@@ -35,6 +36,11 @@ const duplicateCode = (error: unknown, code?: string): never => {
   if ((error as { code?: string }).code === 'P2002') throw conflict(`${code ?? 'That code'} is already in the fleet.`, 'DUPLICATE')
   throw error
 }
+
+/** For the form that adds a machine: usual rates, to catch a wrong type or a missing zero. */
+router.get('/usual-rates', (_req, res) => {
+  res.json(rules.usualMonthlyRates)
+})
 
 router.post('/', async (req, res) => {
   const data = createFleetSchema.parse(req.body ?? {})

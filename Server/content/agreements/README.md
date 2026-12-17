@@ -11,7 +11,7 @@ and refresh `/staff/agreement` to see it.
 
 1. Copy the newest file and give the copy a new name, such as `DL-2026.4.md`.
 2. Edit the copy. Read and print it at `/staff/agreement`, which always shows the newest version.
-3. When your advocate has approved it, set `TERMS_VERSION="DL-2026.4"` in `Server/.env` and restart.
+3. When your advocate has approved it, set `liveAgreement: 'DL-2026.4'` in `Server/content/rules.ts` and restart.
 
 New clients then accept the new version. Everyone else keeps the one they accepted.
 

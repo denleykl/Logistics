@@ -10,12 +10,12 @@ import { notFound } from '../lib/errors'
 import { inBackground, notifyClient } from '../lib/notifications'
 import { adjustments, liveItems, upfrontDue } from '../lib/pricing'
 import { prisma } from '../lib/prisma'
-import { rules } from '../lib/rules'
 import { trackingKey } from '../lib/tracking'
 import {
   breakdownSchema, closeSchema, extendSchema, handoverSchema, listBookingsSchema, notesSchema, paymentSchema, removeSchema, replaceSchema, resolveSchema,
   returnSchema, sendQuoteSchema, swapSchema,
 } from '../lib/validation'
+import { rules } from '../settings'
 import { requireAuth, requireRole, staffOf } from '../middleware/requireAuth'
 
 const router = Router()
@@ -87,8 +87,11 @@ router.get('/:id', async (req, res) => {
     // The client is still looking at the old list, until a revised quote goes out.
     changedSinceQuote: booking.status === 'QUOTED' && booking.auditLogs.some((a) => ['MACHINE_SWAPPED', 'MACHINE_REMOVED'].includes(a.action) && a.createdAt > booking.quotedAt!),
     trackingKey: trackingKey(booking.referenceCode),
-    /** What sending the quote now would fix on this booking. */
-    currentRules: { ...rules, deliveryTerm: deliveryOf(rules).term },
+    /** Today's rules: what sending the quote now would fix on this booking, and the limits the staff forms work within. */
+    currentRules: {
+      vatRate: rules.vatRate, deliveryBasis: rules.deliveryBasis, deliveryTerm: deliveryOf(rules).term, breakdownCreditDivisor: rules.breakdownCreditDivisor,
+      maxHireMonths: rules.maxHireMonths, reminderDays: rules.reminderDays,
+    },
     nextStatuses: targets.filter((t) => canTransition(booking.status, t)),
   })
 })

@@ -13,6 +13,7 @@ import { prisma } from '../lib/prisma'
 import { nextReferenceCode } from '../lib/reference'
 import { isValidTrackingKey, trackingKey } from '../lib/tracking'
 import { quoteRequestSchema } from '../lib/validation'
+import { rules } from '../settings'
 
 const router = Router()
 
@@ -34,7 +35,8 @@ router.get('/fleet', async (_req, res) => {
     },
     orderBy: [{ category: 'asc' }, { monthlyRateKes: 'asc' }],
   })
-  res.set('Cache-Control', 'no-store').json(items.map(({ bookingItems, ...item }) => ({ ...item, availability: bookingItems.length ? 'LEASED' : 'AVAILABLE' })))
+  const delivery = deliveryOf(rules)
+  res.set('Cache-Control', 'no-store').json(items.map(({ bookingItems, ...item }) => ({ ...item, deliveryLabel: delivery.label(item.category), availability: bookingItems.length ? 'LEASED' : 'AVAILABLE' })))
 })
 
 router.get('/terms', async (_req, res) => {

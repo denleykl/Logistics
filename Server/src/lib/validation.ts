@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { addMonths, nairobiDay, parseNairobiDay } from './dates'
+import { rules } from '../settings'
 import { normalizeAnyPhone, normalizeKenyanPhone } from './phone'
 
 const text = (label: string, max: number, min = 2) =>
@@ -19,12 +20,18 @@ const startDate = z.string({ error: 'Choose a start date.' }).transform((value, 
   const today = parseNairobiDay(nairobiDay())!
   if (!date) ctx.addIssue({ code: 'custom', message: 'Choose a start date.' })
   else if (date < today) ctx.addIssue({ code: 'custom', message: 'The start date cannot be in the past.' })
-  else if (date > addMonths(today, 12)) ctx.addIssue({ code: 'custom', message: 'Choose a start date within the next 12 months.' })
+  else if (date > addMonths(today, rules.startWithinMonths)) ctx.addIssue({ code: 'custom', message: `Choose a start date within the next ${rules.startWithinMonths} months.` })
   else return date
   return z.NEVER
 })
 
-export const MAX_MACHINES = 10
+const months = (n: number) => `${n} ${n === 1 ? 'month' : 'months'}`
+/** Whole months, up to the one limit that a first hire and an extension share. */
+const monthsField = (missing: string, least: () => number, tooFew: (least: string) => string, tooMany: (most: string) => string) =>
+  z.number({ error: missing }).int('Use whole months.').superRefine((value, ctx) => {
+    if (value < least()) ctx.addIssue({ code: 'custom', message: tooFew(months(least())) })
+    if (value > rules.maxHireMonths) ctx.addIssue({ code: 'custom', message: tooMany(months(rules.maxHireMonths)) })
+  })
 const id = (message: string) => z.string({ error: message }).min(1, message).max(60)
 
 export const quoteRequestSchema = z.object({
@@ -34,12 +41,15 @@ export const quoteRequestSchema = z.object({
       z.object({
         fleetItemId: id('Choose a machine.'),
         startDate,
-        durationMonths: z.number({ error: 'Choose a lease duration.' }).int('Use whole months.').min(1, 'The minimum lease is 1 month.').max(36, 'For leases over 36 months, please contact us.'),
+        durationMonths: monthsField('Choose a lease duration.', () => rules.minHireMonths, (n) => `The minimum lease is ${n}.`, (n) => `For leases over ${n}, please contact us.`),
       }),
       { error: 'Choose at least one machine.' },
     )
     .min(1, 'Choose at least one machine.')
-    .max(MAX_MACHINES, `For more than ${MAX_MACHINES} machines, please contact us and we will plan it with you.`)
+    .superRefine((items, ctx) => {
+      const most = rules.maxMachinesPerRequest
+      if (items.length > most) ctx.addIssue({ code: 'custom', message: `For more than ${most} machines, please contact us and we will plan it with you.` })
+    })
     .refine((items) => new Set(items.map((i) => i.fleetItemId)).size === items.length, 'The same machine is listed twice.'),
   clientName: text('Your name', 120),
   companyName: text('Company name', 160),
@@ -124,7 +134,7 @@ export const returnSchema = z
   .refine((v) => v.outcome === 'READY' || v.blacklistReason, { path: ['blacklistReason'], message: 'Say what needs repair or inspection.' })
 
 export const extendSchema = z.object({
-  months: z.number({ error: 'Choose how many months.' }).int('Use whole months.').min(1, 'Add at least 1 month.').max(36, 'Add 36 months at most.'),
+  months: monthsField('Choose how many months.', () => 1, (n) => `Add at least ${n}.`, (n) => `Add ${n} at most.`),
   /** The end date staff were looking at, so a second click cannot extend the lease again. */
   endDate: z.iso.datetime({ error: 'Reload the booking.' }).transform((v) => new Date(v)),
 })

@@ -6,11 +6,11 @@ import Dialog from '@/components/ui/Dialog'
 import Field from '@/components/ui/Field'
 import { Ledger, LedgerRow } from '@/components/ui/Ledger'
 import Notice from '@/components/ui/Notice'
-import { deliveryLabel, isoDay, kes, months } from '@/lib/format'
+import { isoDay, kes, months } from '@/lib/format'
 import { previewQuote } from '@/lib/pricing'
 import { quoteList } from '@/lib/quote-list'
 import { RequestError, send } from '@/lib/request'
-import type { CatalogItem, Terms } from '@/lib/types'
+import type { CatalogItem, Site, Terms } from '@/lib/types'
 import TermsDocument from './TermsDocument'
 
 const EMPTY = { clientName: '', companyName: '', kraPin: '', clientEmail: '', clientPhone: '', siteLocation: '' }
@@ -19,16 +19,16 @@ interface Dates {
   startDate: string
   durationMonths: number
 }
-const NO_DATES: Dates = { startDate: '', durationMonths: 1 }
 
 interface Props {
   machines: CatalogItem[]
   terms: Terms
+  limits: Site['rules']
   onClose: () => void
 }
 
 /** One request for one or several machines. Each has its own dates; everything else is asked once. */
-export default function QuoteDialog({ machines, terms, onClose }: Props) {
+export default function QuoteDialog({ machines, terms, limits, onClose }: Props) {
   const [client, setClient] = useState<Client>(EMPTY)
   const [dates, setDates] = useState<Record<string, Dates>>({})
   const [accepted, setAccepted] = useState(false)
@@ -53,8 +53,9 @@ export default function QuoteDialog({ machines, terms, onClose }: Props) {
     value: client[key],
     onChange: (e: { target: { value: string } }) => setClient((c) => ({ ...c, [key]: e.target.value })),
   })
-  const datesOf = (id: string) => dates[id] ?? NO_DATES
-  const setDatesOf = (id: string, change: Partial<Dates>) => setDates((d) => ({ ...d, [id]: { ...(d[id] ?? NO_DATES), ...change } }))
+  const noDates: Dates = { startDate: '', durationMonths: limits.minHireMonths }
+  const datesOf = (id: string) => dates[id] ?? noDates
+  const setDatesOf = (id: string, change: Partial<Dates>) => setDates((d) => ({ ...d, [id]: { ...(d[id] ?? noDates), ...change } }))
   const fieldError = (key: string) => error?.fields[key]
 
   async function submit(event: FormEvent) {
@@ -128,7 +129,7 @@ export default function QuoteDialog({ machines, terms, onClose }: Props) {
                       <input type="date" min={today} value={datesOf(m.id).startDate} onChange={(e) => setDatesOf(m.id, { startDate: e.target.value })} />
                     </Field>
                     <Field label={several ? 'For how long' : 'How long do you need it?'} error={fieldError(`items.${i}.durationMonths`)}>
-                      <select value={datesOf(m.id).durationMonths} onChange={(e) => setDatesOf(m.id, { durationMonths: Number(e.target.value) })}>{Array.from({ length: 36 }, (_, n) => <option key={n} value={n + 1}>{months(n + 1)}</option>)}</select>
+                      <select value={datesOf(m.id).durationMonths} onChange={(e) => setDatesOf(m.id, { durationMonths: Number(e.target.value) })}>{Array.from({ length: limits.maxHireMonths - limits.minHireMonths + 1 }, (_, n) => limits.minHireMonths + n).map((n) => <option key={n} value={n}>{months(n)}</option>)}</select>
                     </Field>
                   </div>
                   {i === 0 && canCopyDates && <button type="button" className="link mt-3 text-[0.9375rem] font-semibold" onClick={() => setDates(Object.fromEntries(machines.map((other) => [other.id, firstDates])))}>Use these dates for every machine</button>}
@@ -157,7 +158,7 @@ export default function QuoteDialog({ machines, terms, onClose }: Props) {
               const { durationMonths } = datesOf(m.id)
               return <LedgerRow key={m.id} label={`${several ? `${m.name}, ` : ''}${months(durationMonths)} × ${kes(m.monthlyRateKes)}`} value={kes(m.monthlyRateKes * durationMonths)} />
             })}
-            <LedgerRow label={`${several ? 'One-way delivery' : deliveryLabel(first.category)} to site`} value={transportKnown ? `from ${kes(estimate.transport)}` : 'In your quote'} />
+            <LedgerRow label={`${several ? 'One-way delivery' : first.deliveryLabel} to site`} value={transportKnown ? `from ${kes(estimate.transport)}` : 'In your quote'} />
             {several && <LedgerRow strong label="Estimate" value={`from ${kes(estimate.total)}`} />}
           </Ledger>
           <p className="mt-2 text-sm text-muted">Your quote will show the exact delivery cost, and VAT if it applies. Return collection at the end of the hire is quoted separately.</p>

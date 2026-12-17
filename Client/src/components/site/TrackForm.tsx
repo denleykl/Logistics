@@ -5,10 +5,12 @@ import { useState, type FormEvent } from 'react'
 import Field from '@/components/ui/Field'
 import Notice from '@/components/ui/Notice'
 import { send } from '@/lib/request'
+import { useBusiness } from './BusinessProvider'
 
 /** Exchanges a reference and the phone or email on the booking for its private link. */
 export default function TrackForm({ referenceCode: known }: { referenceCode?: string }) {
   const router = useRouter()
+  const { exampleReference } = useBusiness()
   const [reference, setReference] = useState(known ?? '')
   const [contact, setContact] = useState('')
   const [error, setError] = useState('')
@@ -31,7 +33,7 @@ export default function TrackForm({ referenceCode: known }: { referenceCode?: st
   return (
     <form onSubmit={submit} className="space-y-4">
       {!known && (
-        <Field label="Booking reference" hint="It looks like LGS-2026-0418.">
+        <Field label="Booking reference" hint={`It looks like ${exampleReference}.`}>
           <input required autoComplete="off" value={reference} onChange={(e) => setReference(e.target.value)} className="uppercase" />
         </Field>
       )}

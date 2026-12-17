@@ -17,8 +17,6 @@ if (!url || !/test/i.test(new URL(url).pathname) || !['localhost', '127.0.0.1'].
 Object.assign(process.env, {
   DATABASE_URL: url,
   JWT_SECRET: 'test-secret-that-is-long-enough-000000',
-  MPESA_PAYBILL: '000000',
-  TERMS_VERSION: 'DL-2026.2',
   AGREEMENTS_DIR: join(__dirname, 'fixtures/agreements'),
   STAFF_NOTIFICATION_EMAIL: 'ops@example.com',
   // Blank on purpose: dotenv will not overwrite them, so a real key in .env can never be used by a test.
@@ -26,6 +24,7 @@ Object.assign(process.env, {
   AT_API_KEY: '',
   AT_USERNAME: '',
   STAFF_NOTIFICATION_PHONE: '',
+  ...Object.fromEntries(['MPESA_PAYBILL', 'BANK_NAME', 'BANK_BRANCH', 'BANK_ACCOUNT_NAME', 'BANK_ACCOUNT_NUMBER', 'BANK_SWIFT', 'COMPANY_NAME', 'COMPANY_PHONE', 'COMPANY_EMAIL', 'COMPANY_YARD', 'HOLD_HOURS', 'TERMS_VERSION'].map((name) => [name, ''])),
 })
 console.log = () => {}
 
@@ -48,11 +47,25 @@ export async function migrate(from = 0, to = 99) {
 }
 export const resetDatabase = () => query('DROP SCHEMA IF EXISTS legacy_freight CASCADE; DROP SCHEMA public CASCADE; CREATE SCHEMA public;')
 
-/** The rules every test is written against, whatever src/lib/rules.ts says today. */
-export const RULES = { vatRate: 0.16, deliveryBasis: 'ONE_WAY', breakdownCreditDivisor: 30 } as const
+/** What every test is written against, whatever content/ says today, so that editing it never breaks them. */
+export const RULES = {
+  liveAgreement: 'DL-2026.2', vatRate: 0.16, deliveryBasis: 'ONE_WAY' as const, breakdownCreditDivisor: 30,
+  minHireMonths: 1, maxHireMonths: 36, maxMachinesPerRequest: 10, startWithinMonths: 12, holdHours: 48, reminderDays: 7,
+  serviceIntervalHours: 250, lowBedTypes: ['EARTHMOVING' as const, 'HEAVY_EXCAVATION' as const], mpesaLimitsKes: { perPayment: 250_000, perDay: 500_000 },
+}
+export const BUSINESS = {
+  demo: false, name: 'Test Plant Hire', phone: '0722 111 222', whatsapp: '0722 111 222', email: 'hire@test.co.ke', yard: 'Syokimau', hours: '', mapUrl: '', heroPhoto: '', referencePrefix: 'LGS',
+  payments: { paybill: '222222', bankName: 'Test Bank', bankBranch: '', bankAccountName: '', bankAccountNumber: '1234567890', bankSwift: '' },
+}
+
+/** Puts the test values in place. Returns the live objects, for tests that change one. */
+export async function fixSettings() {
+  const { rules, business } = await import('../src/settings')
+  return { rules: Object.assign(rules, RULES), business: Object.assign(business, BUSINESS) }
+}
 
 export async function startApp() {
-  Object.assign((await import('../src/lib/rules')).rules, RULES)
+  await fixSettings()
   const { createApp } = await import('../src/app')
   const server = createApp().listen(0)
   await new Promise((resolve) => server.once('listening', resolve))

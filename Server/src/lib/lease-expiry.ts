@@ -1,12 +1,12 @@
 import type { BookingStatus } from '@prisma/client'
 import { config } from '../config'
+import { rules } from '../settings'
 import { paidThrough } from './billing'
 import { backfillPaidThrough, isOnHold, markOverdue, withItems, type BookingWithItems, type ItemWithUnit } from './booking-state-machine'
 import { addDays } from './dates'
 import { notifyClient, notifyStaff } from './notifications'
 import { prisma } from './prisma'
 
-const REMINDER_DAYS = 7
 let running = false
 
 type SentFlag = 'expiryReminderSentAt' | 'overdueAlertSentAt' | 'paymentReminderSentAt' | 'paymentLateAlertSentAt'
@@ -44,7 +44,7 @@ async function sendOnce(flag: SentFlag, items: ItemWithUnit[], now: Date, delive
 }
 
 /**
- * One pass: 7-day reminders for leases that end and for months that fall due, bookings with a late
+ * One pass: reminders for leases that end and for months that fall due, bookings with a late
  * machine flagged OVERDUE, and staff alerts for both. Counts are messages, and machines on one booking
  * that are due together share a message.
  *
@@ -55,7 +55,7 @@ export async function runLeaseExpirySweep(): Promise<{ reminded: number; overdue
   running = true
   try {
     const now = new Date()
-    const soon = { gt: now, lte: addDays(now, REMINDER_DAYS) }
+    const soon = { gt: now, lte: addDays(now, rules.reminderDays) }
     const result = { reminded: 0, overdue: 0, alerted: 0 }
 
     // Machines that were already on site when paid-through dates were introduced.

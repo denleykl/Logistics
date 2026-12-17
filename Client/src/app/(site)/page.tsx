@@ -4,15 +4,17 @@ import CallbackForm from '@/components/site/CallbackForm'
 import ContactButtons from '@/components/site/ContactButtons'
 import Lineup from '@/components/site/Lineup'
 import SectionLink from '@/components/site/SectionLink'
-import { business, hasDirectLine } from '@/lib/business'
+import { readBusiness } from '@/lib/site'
 
-export const metadata: Metadata = {
-  title: { absolute: `Plant machinery and truck hire by the month in Nairobi | ${business.name}` },
-  description: 'Inspected, insured and GPS-tracked machines for hire by the month, delivered to your site from our yard in Syokimau. You provide the licensed operator.',
+export async function generateMetadata(): Promise<Metadata> {
+  return {
+    title: { absolute: `Plant machinery and truck hire by the month in Nairobi | ${(await readBusiness()).name}` },
+    description: 'Inspected, insured and GPS-tracked machines for hire by the month, delivered to your site from our yard in Syokimau. You provide the licensed operator.',
+  }
 }
 
 // The brand page. It shows only a "from" rate for each type, read live (components/site/Lineup.tsx).
-// Full rates are on /fleet. Do not promise here what the live agreement in Server/src/lib/terms.ts does not.
+// Full rates are on /fleet. Do not promise here what the live agreement in Server/content/agreements does not.
 const REASONS = [
   ['Easier on your cash', 'A monthly rate is easy to plan for, and leaves your money free for materials and wages.'],
   ['Checked before it reaches you', 'We inspect every machine at our yard, service it on a 250-hour cycle, insure it and track it by GPS.'],
@@ -56,7 +58,8 @@ const COSTS = [
 const section = 'mx-auto max-w-7xl px-4 py-16 sm:px-8 sm:py-24'
 const heading = 'display text-3xl sm:text-4xl'
 
-export default function Home() {
+export default async function Home() {
+  const business = await readBusiness()
   return (
     <>
       <section className="bg-amber pb-8">
@@ -132,7 +135,7 @@ export default function Home() {
           <div>
             <h2 className={`${heading} max-w-[20ch]`}>Not sure which machine suits your site? Speak with dispatch.</h2>
             <p className="mt-4 max-w-[46ch] text-lg text-muted">Tell us the work, the site and when you want to start. We will call you back and help you choose the machine and the number of months.</p>
-            {hasDirectLine && <div className="mt-7 flex flex-wrap gap-3"><ContactButtons className="border-ink bg-white hover:bg-fog" /></div>}
+            {(business.phone || business.whatsappLink) && <div className="mt-7 flex flex-wrap gap-3"><ContactButtons business={business} className="border-ink bg-white hover:bg-fog" /></div>}
             {business.hours && <p className="mt-4 text-muted">Dispatch hours: {business.hours}</p>}
           </div>
           <CallbackForm />

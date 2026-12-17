@@ -311,7 +311,7 @@ export function ExtendForm({ booking: b, item, onDone, secondary }: MachineFormP
       await onDone()
     }}>
       <div className="flex flex-wrap items-end gap-x-5 gap-y-3">
-        <Field label="Add" error={action.fieldErrors.months} className="w-36"><select value={count} onChange={(e) => setCount(Number(e.target.value))}>{Array.from({ length: 24 }, (_, n) => <option key={n} value={n + 1}>{months(n + 1)}</option>)}</select></Field>
+        <Field label="Add" error={action.fieldErrors.months} className="w-36"><select value={count} onChange={(e) => setCount(Number(e.target.value))}>{Array.from({ length: b.currentRules.maxHireMonths }, (_, n) => <option key={n} value={n + 1}>{months(n + 1)}</option>)}</select></Field>
         <p className="tabular flex-[1_1_16rem] pb-1 text-[0.9375rem]">From {date(item.endDate)}, at {kes(item.monthlyRateSnapshot)} a month{b.vatEnabled && ' plus VAT'}. The new total is <strong>{kes((b.totalQuoteAmount ?? 0) + cost)}</strong>, and the client is told by email and SMS.</p>
       </div>
     </ActionForm>

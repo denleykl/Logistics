@@ -1,8 +1,10 @@
 import 'dotenv/config'
-import { join } from 'node:path'
+import { existsSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 
 /**
- * Every environment variable the server reads, checked once at startup.
+ * What belongs to this one installation: addresses, keys and passwords, from Server/.env, checked once at
+ * startup. Business details and rules are in content/ (see settings.ts).
  * A missing value stops the process with a message that says what to fix.
  */
 const problems: string[] = []
@@ -27,6 +29,11 @@ function integer(name: string, fallback: number, min = 1): number {
   return value
 }
 
+/** Server/, wherever this file runs from: src/ while developing, dist/src/ after a build. Agreements are always read from here. */
+function serverFolder(from = __dirname): string {
+  return existsSync(join(from, 'package.json')) ? from : serverFolder(dirname(from))
+}
+
 const isProduction = process.env.NODE_ENV === 'production'
 
 const jwtSecret = required('JWT_SECRET', 'Generate one with `openssl rand -hex 32` and put the same value in client/.env.local.')
@@ -43,30 +50,14 @@ export const config = {
   jwtSecret,
   clientOrigin,
   publicSiteUrl: (read('PUBLIC_SITE_URL') ?? clientOrigin).replace(/\/+$/, ''),
-  holdHours: integer('HOLD_HOURS', 48),
-  /** Which agreement new clients accept. Naming a draft here puts it in force, and locks its wording for good. */
-  termsVersion: read('TERMS_VERSION') ?? 'DL-2026.2',
   /** Tests point this at their own copies, so adding an agreement never breaks them. */
-  agreementsDir: read('AGREEMENTS_DIR') ?? join(__dirname, '../content/agreements'),
+  agreementsDir: read('AGREEMENTS_DIR') ?? join(serverFolder(), 'content/agreements'),
   expirySweepMinutes: integer('EXPIRY_SWEEP_MINUTES', 15),
 
-  company: {
-    name: read('COMPANY_NAME') ?? 'Logistics',
-    phone: read('COMPANY_PHONE'),
-    email: read('COMPANY_EMAIL'),
-    yard: read('COMPANY_YARD') ?? 'Syokimau, Mombasa Road, Nairobi',
-  },
-  payments: {
-    paybill: read('MPESA_PAYBILL'),
-    bankName: read('BANK_NAME'),
-    bankBranch: read('BANK_BRANCH'),
-    bankAccountName: read('BANK_ACCOUNT_NAME'),
-    bankAccountNumber: read('BANK_ACCOUNT_NUMBER'),
-    bankSwift: read('BANK_SWIFT'),
-  },
   email: {
     resendApiKey: read('RESEND_API_KEY'),
-    from: read('EMAIL_FROM') ?? 'Logistics <onboarding@resend.dev>',
+    /** An address alone gets the business name from content/business.ts in front of it. */
+    from: read('EMAIL_FROM') ?? 'onboarding@resend.dev',
     staffInbox: read('STAFF_NOTIFICATION_EMAIL'),
   },
   sms: {
@@ -77,9 +68,6 @@ export const config = {
   },
 } as const
 
-if (!config.payments.paybill && !config.payments.bankAccountNumber) {
-  warnings.push('No MPESA_PAYBILL or BANK_ACCOUNT_NUMBER set: quotes will ask clients to contact you for payment details.')
-}
 if (isProduction) {
   if (!config.email.resendApiKey) warnings.push('RESEND_API_KEY is not set: emails are only written to this log.')
   if (!config.sms.apiKey) warnings.push('AT_API_KEY is not set: SMS are only written to this log.')

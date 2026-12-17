@@ -4,7 +4,7 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, beforeEach, test } from 'node:test'
-import { migrate, query, resetDatabase } from './harness'
+import { fixSettings, migrate, query, resetDatabase } from './harness'
 
 const FIXTURES = join(__dirname, 'fixtures/agreements')
 let folder: string
@@ -14,6 +14,7 @@ const change = (version: string, from: string | RegExp, to: string, as = version
 const stored = () => query<{ version: string; contentHash: string }>('SELECT version, "contentHash" FROM "AgreementVersion" ORDER BY version')
 
 before(async () => {
+  await fixSettings()
   const { checkAgreements } = await import('../src/lib/agreements')
   check = (live) => checkAgreements(live, folder)
 })
@@ -64,7 +65,7 @@ test('drafts can change freely, and line endings are not wording', async () => {
   console.warn = () => {}
   await check('DL-2026.2').finally(() => (console.warn = warn))
   await assert.rejects(check('DL-2026.3'), /DL-2026\.3\.md, line \d+: This clause should be number 5\.3/)
-  await assert.rejects(check('DL-2020.1'), /TERMS_VERSION in Server\/\.env is "DL-2020\.1", but the versions are DL-2026\.1, DL-2026\.2, DL-2026\.3/)
+  await assert.rejects(check('DL-2020.1'), /liveAgreement in content\/rules\.ts is "DL-2020\.1", but the versions are DL-2026\.1, DL-2026\.2, DL-2026\.3/)
 })
 
 test('the database refuses to change or remove a locked agreement', async () => {

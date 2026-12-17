@@ -1,7 +1,6 @@
 import type { Booking, DeliveryBasis, FleetCategory } from '@prisma/client'
+import { rules } from '../settings'
 
-/** Heavy plant cannot drive to site, so it goes on a low-bed. */
-const LOW_BED: FleetCategory[] = ['EARTHMOVING', 'HEAVY_EXCAVATION']
 const TERMS: Record<DeliveryBasis, { term: string; lowBed: string }> = {
   ONE_WAY: { term: 'one-way delivery', lowBed: 'one-way low-bed delivery' },
   ROUND_TRIP: { term: 'delivery and collection', lowBed: 'low-bed delivery and collection' },
@@ -17,7 +16,7 @@ export function deliveryOf({ deliveryBasis: basis }: Pick<Booking, 'deliveryBasi
   return {
     term,
     /** For one machine, at the start of a line. */
-    label: (category: FleetCategory) => capitalise(basis && LOW_BED.includes(category) ? TERMS[basis].lowBed : term),
+    label: (category: FleetCategory) => capitalise(basis && rules.lowBedTypes.includes(category) ? TERMS[basis].lowBed : term),
     note: basis === 'ONE_WAY' ? 'Return collection at the end of the hire is quoted separately.' : null,
   }
 }

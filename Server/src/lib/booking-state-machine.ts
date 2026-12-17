@@ -2,13 +2,12 @@ import {
   Prisma, type Booking, type BookingItem, type BookingItemStatus, type BookingStatus, type BreakdownCategory, type BreakdownLog, type FleetItem,
   type PaymentMethod, type SwappedUnit,
 } from '@prisma/client'
-import { config } from '../config'
+import { rules } from '../settings'
 import { paidThrough } from './billing'
 import { addDays, addMonths, DAY_MS, daysBetween, formatDate, nairobiDay } from './dates'
 import { badRequest, conflict, notFound } from './errors'
 import { calculateQuote, dailyCredit, formatKes, liveItems, upfrontDue, type Line } from './pricing'
 import { prisma } from './prisma'
-import { rules } from './rules'
 
 /**
  * The only place a booking, or a machine in one, changes status. Routes and the expiry worker call
@@ -171,7 +170,6 @@ const totals = (booking: Booking, lines: Line[]) => {
   return { vatAmount, totalQuoteAmount: total }
 }
 
-const REMINDER_DAYS = 7
 /**
  * A lease end moved by months and days. Counted from handover where possible, so a lease that started on
  * the 31st is not cut short for good by one February. `resend` lets messages about the old date go out again.
@@ -183,7 +181,7 @@ function moveEnd(item: ItemWithUnit, by: { months?: number; days?: number }, now
   const asPlanned = from(item.durationMonths, 0)?.getTime() === current.getTime()
   const endDate = (asPlanned && from(item.durationMonths + months, days)) || addDays(addMonths(current, months), days)
   const resend = {
-    ...(endDate.getTime() > now.getTime() + REMINDER_DAYS * DAY_MS ? { expiryReminderSentAt: null } : {}),
+    ...(endDate.getTime() > now.getTime() + rules.reminderDays * DAY_MS ? { expiryReminderSentAt: null } : {}),
     ...(endDate > now ? { overdueAlertSentAt: null } : {}),
   }
   return { endDate, ...resend }
@@ -307,7 +305,7 @@ export function approve(bookingId: string, staffUserId: string) {
       throw conflict(problems.map((p) => p.text).join(' ') + advice, problems[0].code)
     }
     const now = new Date()
-    const holdExpiresAt = new Date(now.getTime() + config.holdHours * 60 * 60 * 1000)
+    const holdExpiresAt = new Date(now.getTime() + rules.holdHours * 60 * 60 * 1000)
     await tx.bookingItem.updateMany({ where: { id: { in: items.map((i) => i.id) } }, data: { itemStatus: 'RESERVED' } })
     return record(tx, booking, 'APPROVED', {
       action: 'ASSET_LOCKED',
