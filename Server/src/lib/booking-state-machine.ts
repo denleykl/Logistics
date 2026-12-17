@@ -8,6 +8,7 @@ import { addDays, addMonths, DAY_MS, daysBetween, formatDate, nairobiDay } from 
 import { badRequest, conflict, notFound } from './errors'
 import { calculateQuote, dailyCredit, formatKes, liveItems, upfrontDue, type Line } from './pricing'
 import { prisma } from './prisma'
+import { rules } from './rules'
 
 /**
  * The only place a booking, or a machine in one, changes status. Routes and the expiry worker call
@@ -166,7 +167,7 @@ function statusFrom(items: Dated[], now: Date): BookingStatus {
 const statusData = (status: BookingStatus, now: Date) => (status === 'COMPLETED' ? { completedAt: now } : {})
 
 const totals = (booking: Booking, lines: Line[]) => {
-  const { vatAmount, total } = calculateQuote(lines, booking.vatEnabled)
+  const { vatAmount, total } = calculateQuote(lines, booking.vatRate)
   return { vatAmount, totalQuoteAmount: total }
 }
 
@@ -188,7 +189,10 @@ function moveEnd(item: ItemWithUnit, by: { months?: number; days?: number }, now
   return { endDate, ...resend }
 }
 
-/** PENDING_REVIEW | QUOTED -> QUOTED. Needs a price for every machine on the booking. */
+/**
+ * PENDING_REVIEW | QUOTED -> QUOTED. Needs a price for every machine on the booking. This is the moment the
+ * booking takes its own copy of the rules. Only sending the quote again replaces it.
+ */
 export function sendQuote(
   bookingId: string,
   staffUserId: string,
@@ -207,15 +211,18 @@ export function sendQuote(
       return { ...item, mobilizationFee: price.mobilizationFee, monthlyRateSnapshot: price.monthlyRate ?? item.monthlyRateSnapshot }
     })
     for (const { id, mobilizationFee, monthlyRateSnapshot } of lines) await tx.bookingItem.update({ where: { id }, data: { mobilizationFee, monthlyRateSnapshot } })
-    const quote = calculateQuote(lines, input.applyVat)
+    const { deliveryBasis, breakdownCreditDivisor } = rules
+    const vatRate = input.applyVat ? rules.vatRate : null
+    const quote = calculateQuote(lines, vatRate)
     return record(tx, booking, 'QUOTED', {
       action: booking.status === 'QUOTED' ? 'QUOTE_REVISED' : 'QUOTE_SENT',
       staffUserId,
-      data: { vatEnabled: input.applyVat, vatAmount: quote.vatAmount, totalQuoteAmount: quote.total, quotedAt: new Date() },
+      data: { vatEnabled: input.applyVat, vatRate, deliveryBasis, breakdownCreditDivisor, vatAmount: quote.vatAmount, totalQuoteAmount: quote.total, quotedAt: new Date() },
       metadata: {
         machines: lines.map((l) => ({ unit: unitLabel(l.fleetItem), monthlyRate: l.monthlyRateSnapshot, months: l.durationMonths, mobilizationFee: l.mobilizationFee })),
         vatAmount: quote.vatAmount,
         total: quote.total,
+        vatRate, deliveryBasis, breakdownCreditDivisor,
       },
     })
   })
@@ -494,7 +501,7 @@ export interface Resolution {
 
 /**
  * Closes the open breakdown. If it was our fault, each lost day (at least one) is added to the lease or
- * credited at 1/30 of the monthly rate. A replacement keeps the same item, rate and dates: the old unit's
+ * credited at the daily rate fixed in the booking's quote. A replacement keeps the same item, rate and dates: the old unit's
  * time on the lease is kept in SwappedUnit, and it goes to maintenance.
  */
 export function resolveBreakdown(bookingId: string, itemId: string, staffUserId: string, input: Resolution) {
@@ -509,7 +516,7 @@ export function resolveBreakdown(bookingId: string, itemId: string, staffUserId:
     const credited = item.breakdowns.reduce((sum, b) => sum + b.creditKes, 0)
     const daysAdded = lessorFault && input.compensation === 'EXTEND_END_DATE' ? downtimeDays : 0
     // Never more than the rent itself.
-    const creditKes = lessorFault && input.compensation === 'INVOICE_CREDIT' ? Math.min(dailyCredit(item.monthlyRateSnapshot, downtimeDays), item.monthlyRateSnapshot * item.durationMonths - credited) : 0
+    const creditKes = lessorFault && input.compensation === 'INVOICE_CREDIT' ? Math.min(dailyCredit(item.monthlyRateSnapshot, downtimeDays, booking.breakdownCreditDivisor!), item.monthlyRateSnapshot * item.durationMonths - credited) : 0
     const now = new Date()
     const change: Prisma.BookingItemUncheckedUpdateInput & { endDate?: Date } = daysAdded ? moveEnd(item, { days: daysAdded }, now) : {}
     const log = await tx.breakdownLog.update({

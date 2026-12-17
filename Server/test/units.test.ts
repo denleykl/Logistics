@@ -14,18 +14,20 @@ test('phone numbers become +254', () => {
   for (const bad of ['', '0812345678', '071234567', '07123456789', '+15551234567', '+2540712345678']) assert.equal(normalizeKenyanPhone(bad), null, bad)
 })
 
+const VAT = 0.16
+
 test("Kamau's quote adds up, and so does one for several machines", () => {
   const line = (monthlyRateSnapshot: number, durationMonths: number, mobilizationFee: number, removedAt: Date | null = null) => ({ monthlyRateSnapshot, durationMonths, mobilizationFee, removedAt })
   const backhoe = line(720_000, 3, 40_000)
-  assert.deepEqual(calculateQuote([backhoe], false), { rental: 2_160_000, mobilization: 40_000, vatAmount: null, total: 2_200_000 })
-  assert.deepEqual(calculateQuote([backhoe], true), { rental: 2_160_000, mobilization: 40_000, vatAmount: 352_000, total: 2_552_000 })
-  assert.equal(upfrontDue({ vatEnabled: false, items: [backhoe] }), 760_000)
-  assert.equal(upfrontDue({ vatEnabled: true, items: [backhoe] }), 881_600)
+  assert.deepEqual(calculateQuote([backhoe], null), { rental: 2_160_000, mobilization: 40_000, vatAmount: null, total: 2_200_000 })
+  assert.deepEqual(calculateQuote([backhoe], VAT), { rental: 2_160_000, mobilization: 40_000, vatAmount: 352_000, total: 2_552_000 })
+  assert.equal(upfrontDue({ vatRate: null, items: [backhoe] }), 760_000)
+  assert.equal(upfrontDue({ vatRate: VAT, items: [backhoe] }), 881_600)
 
   const fleet = [backhoe, line(620_000, 1, 25_000), line(620_000, 6, 25_000)]
-  assert.equal(calculateQuote(fleet, true).total, Math.round((2_160_000 + 620_000 + 3_720_000 + 90_000) * 1.16))
-  assert.equal(upfrontDue({ vatEnabled: false, items: fleet }), 720_000 + 620_000 + 620_000 + 90_000)
-  assert.equal(upfrontDue({ vatEnabled: false, items: [...fleet, line(1_250_000, 1, 75_000, new Date())] }), 2_050_000, 'a removed machine costs nothing')
+  assert.equal(calculateQuote(fleet, VAT).total, Math.round((2_160_000 + 620_000 + 3_720_000 + 90_000) * 1.16))
+  assert.equal(upfrontDue({ vatRate: null, items: fleet }), 720_000 + 620_000 + 620_000 + 90_000)
+  assert.equal(upfrontDue({ vatRate: null, items: [...fleet, line(1_250_000, 1, 75_000, new Date())] }), 2_050_000, 'a removed machine costs nothing')
 })
 
 test('receipts cover the oldest month due, across machines that started on different days', () => {
@@ -35,7 +37,7 @@ test('receipts cover the oldest month due, across machines that started on diffe
   })
   const log = (over: object) => ({ creditKes: 0, transportKes: 0, daysAdded: 0, resolvedAt: parseNairobiDay('2027-01-12'), ...over })
   const through = (b: BillableBooking) => b.items.map((i) => { const { months, date } = paidThrough(b, i); return `${i.id} ${months} ${date ? nairobiDay(date) : '-'}` })
-  const booking = (amountPaid: number, items: BillableItem[], vatEnabled = false): BillableBooking => ({ amountPaid, items, vatEnabled })
+  const booking = (amountPaid: number, items: BillableItem[], vatRate: number | null = null): BillableBooking => ({ amountPaid, items, vatRate })
   const early = item('a', '2027-01-05')
   const later = item('b', '2027-01-20')
 
@@ -61,10 +63,10 @@ test('receipts cover the oldest month due, across machines that started on diffe
 
   // With VAT, odd rates and rounding: the quoted total always pays for everything, and a shilling less does not.
   const odd = [item('a', '2027-01-31', { monthlyRateSnapshot: 333_333, durationMonths: 7 }), item('b', '2027-01-31', { monthlyRateSnapshot: 210_003, durationMonths: 5, mobilizationFee: 777 })]
-  const { total } = calculateQuote(odd, true)
-  assert.deepEqual(through(booking(total, odd, true)), ['a 7 2027-08-31', 'b 5 2027-06-30'])
-  assert.equal(nextPayment(booking(total, odd, true), new Date()), null)
-  assert.equal(paidThrough(booking(total - 1, odd, true), odd[0]).months, 6)
+  const { total } = calculateQuote(odd, VAT)
+  assert.deepEqual(through(booking(total, odd, VAT)), ['a 7 2027-08-31', 'b 5 2027-06-30'])
+  assert.equal(nextPayment(booking(total, odd, VAT), new Date()), null)
+  assert.equal(paidThrough(booking(total - 1, odd, VAT), odd[0]).months, 6)
 })
 
 test('lost days are calendar days in Nairobi', () => {

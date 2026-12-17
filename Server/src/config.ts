@@ -1,4 +1,5 @@
 import 'dotenv/config'
+import { join } from 'node:path'
 
 /**
  * Every environment variable the server reads, checked once at startup.
@@ -43,8 +44,10 @@ export const config = {
   clientOrigin,
   publicSiteUrl: (read('PUBLIC_SITE_URL') ?? clientOrigin).replace(/\/+$/, ''),
   holdHours: integer('HOLD_HOURS', 48),
-  /** Which agreement new clients accept. A draft in src/lib/terms.ts goes live only by naming it here. */
+  /** Which agreement new clients accept. Naming a draft here puts it in force, and locks its wording for good. */
   termsVersion: read('TERMS_VERSION') ?? 'DL-2026.2',
+  /** Tests point this at their own copies, so adding an agreement never breaks them. */
+  agreementsDir: read('AGREEMENTS_DIR') ?? join(__dirname, '../content/agreements'),
   expirySweepMinutes: integer('EXPIRY_SWEEP_MINUTES', 15),
 
   company: {

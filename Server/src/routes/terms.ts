@@ -1,12 +1,17 @@
 import { Router } from 'express'
-import { CURRENT_TERMS_VERSION, DRAFT_QUESTIONS, DRAFT_TERMS_VERSION, termsByVersion } from '../lib/terms'
+import { config } from '../config'
+import { newestAgreement } from '../lib/agreements'
+import { HttpError } from '../lib/errors'
 import { requireAuth } from '../middleware/requireAuth'
 
 const router = Router()
 
-/** Staff only: the newest agreement, and whether it is live or still a draft. */
+/** Staff only: the newest agreement, and whether it is live or still a draft. Read from its file each time, so edits to a draft show on refresh. */
 router.get('/', requireAuth, (_req, res) => {
-  res.json({ live: CURRENT_TERMS_VERSION, newest: termsByVersion(DRAFT_TERMS_VERSION), isDraft: CURRENT_TERMS_VERSION !== DRAFT_TERMS_VERSION, questions: DRAFT_QUESTIONS })
+  const newest = newestAgreement()
+  if (!newest?.file) throw new HttpError(422, newest ? `The draft cannot be read. ${newest.problem}` : 'There are no agreements in Server/content/agreements.', 'AGREEMENT_UNREADABLE')
+  const live = config.termsVersion
+  res.json({ live, newest: newest.file.terms, isDraft: newest.version !== live, questions: newest.file.questions })
 })
 
 export default router

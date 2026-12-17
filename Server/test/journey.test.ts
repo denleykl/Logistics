@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
-import { migrate, query, resetDatabase, startApp } from './harness'
+import { migrate, query, resetDatabase, RULES, startApp } from './harness'
 
 type App = Awaited<ReturnType<typeof startApp>>
 let app: App
@@ -698,6 +698,113 @@ test('the draft agreement stays with staff until it is switched on', async () =>
   for (const topic of [/one thirtieth/, /replace a broken machine/, /Downtime is counted in whole days/, /250-hour/, /extend the lease/]) assert.match(text, topic)
   assert.ok(!/undefined|null/.test(text))
   assert.equal((await app.call('POST', '/api/quote', request(await addUnit(), { termsVersion: 'DL-2026.3' }))).body.code, 'TERMS_OUTDATED')
+})
+
+test('changing the VAT, credit or delivery rules never touches a booking that is already quoted or paid', async () => {
+  const { rules } = await import('../src/lib/rules')
+  const { clientMessage, renderText } = await import('../src/lib/notifications')
+  const { withItems } = await import('../src/lib/booking-state-machine')
+  const { prisma } = await import('../src/lib/prisma')
+  const track = async (b: { ref: string; key: string }) => (await app.call('GET', `/api/quote/${b.ref}`, undefined, { 'x-tracking-key': b.key })).body
+  const mail = async (id: string) => renderText(clientMessage('QUOTED', await prisma.booking.findUniqueOrThrow({ where: { id }, include: withItems })))
+  const withVat = async () => {
+    const b = await submit([machine(await addUnit()), machine(await addUnit())])
+    await quote(b.id, 40_000, { applyVat: true })
+    return b
+  }
+  const quoted = await withVat()
+  const paid = await withVat()
+  await act(paid.id, 'approve')
+  await act(paid.id, 'payments', bank(1_763_200)) // month 1 and delivery for both, + 16%
+  await onItem(paid.id, 'handover', handover, 0)
+  await onItem(paid.id, 'handover', handover, 1)
+  await backdate(paid.id, 10)
+  const unpriced = await submit(await addUnit())
+
+  // `currentRules` is today's, for staff about to send a quote. Everything else belongs to the booking.
+  const picture = async () => Promise.all([quoted, paid].map(async (b) => [{ ...(await detail(b.id)), currentRules: null }, await track(b), await mail(b.id)]))
+  const before = await picture()
+  assert.deepEqual([before[1][0].items[0].paidMonths, before[1][0].nextPayment.amountKes], [1, 1_670_400])
+  Object.assign(rules, { vatRate: 0.18, deliveryBasis: 'ROUND_TRIP', breakdownCreditDivisor: 26 })
+  try {
+    assert.deepEqual(await picture(), before)
+    assert.deepEqual((await detail(quoted.id)).currentRules, { ...rules, deliveryTerm: 'delivery and collection' })
+
+    // Everything that works out money again later still uses the booking's own rules.
+    const ago = (days: number) => dayOf(new Date(Date.now() - days * DAY).toISOString())
+    await onItem(paid.id, 'breakdown', fault({ reportedOn: ago(5) }))
+    const credited = await onItem(paid.id, 'breakdown/resolve', fixed({ compensation: 'INVOICE_CREDIT' }))
+    assert.equal(credited.body.items[0].breakdowns[0].creditKes, 120_000, '5 days at 720,000 / 30')
+    assert.equal(credited.body.totalQuoteAmount, (4_400_000 - 120_000) * 1.16)
+    const extended = await onItem(paid.id, 'extend', { months: 1, endDate: credited.body.items[0].endDate })
+    assert.equal(extended.body.totalQuoteAmount, Math.round((5_120_000 - 120_000) * 1.16))
+    assert.equal((await act(paid.id, 'payments', bank(1_531_200))).status, 200) // two months less the credit, + 16%
+    assert.deepEqual((await detail(paid.id)).items.map((i: { paidMonths: number }) => i.paidMonths), [2, 2])
+
+    const removed = await onItem(quoted.id, 'remove', {}, 1)
+    assert.deepEqual([removed.body.totalQuoteAmount, removed.body.vatRate], [2_552_000, 0.16], 'taking a machine off is not a new quote')
+    assert.equal((await act(quoted.id, 'approve')).body.vatRate, 0.16)
+    assert.equal((await act(quoted.id, 'payments', bank(881_600))).body.outcome, 'PAID')
+
+    // Only an official quote takes today's rules: a first one, or one that staff send again.
+    const fixedRules = (b: Record<string, unknown>) => [b.vatRate, b.deliveryBasis, b.breakdownCreditDivisor]
+    const row = await detail(unpriced.id)
+    assert.deepEqual(fixedRules(row), [null, null, null])
+    const first = await quote(unpriced.id, 40_000, { applyVat: true })
+    assert.deepEqual([...fixedRules(first.body), first.body.totalQuoteAmount], [0.18, 'ROUND_TRIP', 26, 2_596_000])
+    assert.match(await mail(unpriced.id), /Low-bed delivery and collection[\s\S]*VAT \(18%\)/)
+    assert.ok(!/Return collection/.test(await mail(unpriced.id)))
+    Object.assign(rules, RULES)
+    assert.deepEqual(fixedRules(await detail(unpriced.id)), [0.18, 'ROUND_TRIP', 26])
+    const again = await quote(unpriced.id, 40_000, { applyVat: true })
+    assert.deepEqual([...fixedRules(again.body), again.body.totalQuoteAmount], [0.16, 'ONE_WAY', 30, 2_552_000])
+    assert.deepEqual(fixedRules((await quote(unpriced.id)).body), [null, 'ONE_WAY', 30], 'no VAT on this quote, so no rate')
+    assert.match(await mail(unpriced.id), /One-way low-bed delivery[\s\S]*Return collection/)
+    const log = (await detail(unpriced.id)).auditLogs.filter((a: { action: string }) => a.action.startsWith('QUOTE_')).map((a: { metadata: Record<string, unknown> }) => a.metadata.vatRate)
+    assert.deepEqual(log, [null, 0.16, 0.18], 'the history keeps the rules of every quote that went out')
+  } finally {
+    Object.assign(rules, RULES)
+  }
+})
+
+test('quotes from before delivery was recorded just say "Delivery"', async () => {
+  const { clientMessage, renderText } = await import('../src/lib/notifications')
+  const { withItems } = await import('../src/lib/booking-state-machine')
+  const { prisma } = await import('../src/lib/prisma')
+  const b = await bookingAt('ACTIVE')
+  await query(`UPDATE "Booking" SET "deliveryBasis" = NULL WHERE id = $1`, [b.id])
+  const full = (await app.call('GET', `/api/quote/${b.ref}`, undefined, { 'x-tracking-key': b.key })).body
+  assert.deepEqual([full.machines[0].deliveryLabel, full.delivery], ['Delivery', { term: 'delivery', note: null }])
+  const booking = await prisma.booking.findUniqueOrThrow({ where: { id: b.id }, include: withItems })
+  for (const event of ['QUOTED', 'APPROVED', 'EXPIRY_REMINDER'] as const) {
+    const message = clientMessage(event, booking)
+    assert.ok(!/one-way|quote for collection|collection quote|Return collection/i.test(renderText(message) + message.sms), event)
+  }
+})
+
+test('a booking keeps the agreement it accepted, and is never shown another one', async () => {
+  const b = await bookingAt('ACTIVE')
+  const track = async (ref: string, key: string) => (await app.call('GET', `/api/quote/${ref}`, undefined, { 'x-tracking-key': key })).body
+  const full = await track(b.ref, b.key)
+  assert.deepEqual([full.termsVersion, full.terms.version], ['DL-2026.2', 'DL-2026.2'])
+  await query(`INSERT INTO "AgreementVersion" VALUES ('DL-TEST', 'today', '[]', '[]', 'x')`)
+  for (const change of [`"termsVersion" = 'DL-TEST'`, `"termsVersion" = NULL`, `"termsAcceptedAt" = now()`, `"termsAccepted" = false`]) {
+    await assert.rejects(query(`UPDATE "Booking" SET ${change} WHERE id = $1`, [b.id]), /agreement a client accepted cannot be changed/, change)
+  }
+  await assert.rejects(query(`INSERT INTO "Booking" (id, "referenceCode", "clientName", "companyName", "clientEmail", "siteLocation", "termsVersion", "updatedAt") VALUES ('x', 'LGS-2020-0001', 'K', 'K', 'k@x.co', 'Ruiru', 'DL-1999.1', now())`), /termsVersion_fkey/)
+
+  // Moved over from the old system, where no version was recorded, or recorded under a name nobody knows.
+  const { trackingKey } = await import('../src/lib/tracking')
+  const insert = `INSERT INTO "Booking" (id, "referenceCode", "clientName", "companyName", "clientEmail", "siteLocation", "termsVersion", "updatedAt") VALUES ($1, $1, 'K', 'K', 'k@x.co', 'Ruiru', $2, now())`
+  await query(insert, ['LGS-2020-0001', null])
+  const [{ definition }] = await query<{ definition: string }>(`SELECT pg_get_constraintdef(oid) AS definition FROM pg_constraint WHERE conname = 'Booking_termsVersion_fkey'`)
+  await query(`ALTER TABLE "Booking" DROP CONSTRAINT "Booking_termsVersion_fkey"`)
+  await query(insert, ['LGS-2020-0002', 'DL-1999.1'])
+  await query(`ALTER TABLE "Booking" ADD CONSTRAINT "Booking_termsVersion_fkey" ${definition}`)
+  for (const [ref, version] of [['LGS-2020-0001', null], ['LGS-2020-0002', 'DL-1999.1']] as const) {
+    const old = await track(ref, trackingKey(ref))
+    assert.deepEqual([old.access, old.termsVersion, old.terms], ['full', version, null])
+  }
 })
 
 test('a stuck database gives a clear answer, and the API recovers by itself', async () => {

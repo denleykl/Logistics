@@ -1,21 +1,22 @@
+import type { Server } from 'node:http'
 import { createApp } from './app'
 import { config } from './config'
+import { AgreementError, liveAgreement } from './lib/agreements'
 import { startLeaseExpiryWorker } from './lib/lease-expiry'
 import { flushNotifications } from './lib/notifications'
 import { prisma } from './lib/prisma'
 import { describeError } from './middleware/errors'
 
-const server = createApp().listen(config.port, (error?: Error) => {
-  // Express 5 also calls this when listening FAILS. Ignoring `error` would print "running" for a dead server.
-  if (error) {
-    const inUse = (error as NodeJS.ErrnoException).code === 'EADDRINUSE'
-    console.error(inUse ? `\nPort ${config.port} is already in use. Stop the other process (lsof -i :${config.port}) or set PORT in Server/.env.\n` : error)
+/** Nothing starts while the agreement files disagree with what clients have accepted. */
+async function checkAgreement() {
+  try {
+    await liveAgreement()
+  } catch (error) {
+    if (!(error instanceof AgreementError)) return // The database is not answering. It may come back, and checkDatabase() says what to fix.
+    console.error(`\nThe server cannot start. ${error.message}\n`)
     process.exit(1)
   }
-  console.log(`API listening on http://localhost:${config.port}`)
-  void checkDatabase()
-})
-const stopWorker = startLeaseExpiryWorker()
+}
 
 async function checkDatabase() {
   try {
@@ -27,15 +28,32 @@ async function checkDatabase() {
   }
 }
 
+let server: Server | undefined
+let stopWorker = () => {}
 let closing = false
 async function shutdown() {
   if (closing) return
   closing = true
   stopWorker()
-  server.close()
+  server?.close()
   await flushNotifications()
   await prisma.$disconnect()
   process.exit(0)
 }
 process.on('SIGINT', shutdown)
 process.on('SIGTERM', shutdown)
+
+void checkAgreement().then(() => {
+  if (closing) return
+  server = createApp().listen(config.port, (error?: Error) => {
+    // Express 5 also calls this when listening FAILS. Ignoring `error` would print "running" for a dead server.
+    if (error) {
+      const inUse = (error as NodeJS.ErrnoException).code === 'EADDRINUSE'
+      console.error(inUse ? `\nPort ${config.port} is already in use. Stop the other process (lsof -i :${config.port}) or set PORT in Server/.env.\n` : error)
+      process.exit(1)
+    }
+    console.log(`API listening on http://localhost:${config.port}`)
+    void checkDatabase()
+  })
+  stopWorker = startLeaseExpiryWorker()
+})

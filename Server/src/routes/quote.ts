@@ -1,7 +1,9 @@
 import { Router } from 'express'
 import { rateLimit } from 'express-rate-limit'
+import { acceptedAgreement, liveAgreement } from '../lib/agreements'
 import { nextPayment, paidThrough } from '../lib/billing'
 import { isLate, loadBooking, LOCKING_ITEM_STATUSES, PAYABLE_STATUSES, withItems } from '../lib/booking-state-machine'
+import { deliveryOf } from '../lib/delivery'
 import { conflict, HttpError, notFound } from '../lib/errors'
 import { inBackground, notifyClient, notifyStaff } from '../lib/notifications'
 import { normalizeKenyanPhone } from '../lib/phone'
@@ -9,7 +11,6 @@ import { paymentInstructions } from '../lib/payment-instructions'
 import { adjustments, calculateQuote, liveItems, upfrontDue } from '../lib/pricing'
 import { prisma } from '../lib/prisma'
 import { nextReferenceCode } from '../lib/reference'
-import { CURRENT_TERMS_VERSION, currentTerms, termsByVersion } from '../lib/terms'
 import { isValidTrackingKey, trackingKey } from '../lib/tracking'
 import { quoteRequestSchema } from '../lib/validation'
 
@@ -36,14 +37,14 @@ router.get('/fleet', async (_req, res) => {
   res.set('Cache-Control', 'no-store').json(items.map(({ bookingItems, ...item }) => ({ ...item, availability: bookingItems.length ? 'LEASED' : 'AVAILABLE' })))
 })
 
-router.get('/terms', (_req, res) => {
-  res.json(currentTerms())
+router.get('/terms', async (_req, res) => {
+  res.json(await liveAgreement())
 })
 
 /** Creates one PENDING_REVIEW request for one or several machines. They stay available to everyone else. */
 router.post('/', submitLimiter, async (req, res) => {
   const { termsVersion, items, ...client } = quoteRequestSchema.parse(req.body ?? {})
-  if (termsVersion !== CURRENT_TERMS_VERSION) {
+  if (termsVersion !== (await liveAgreement()).version) {
     throw conflict('We have updated our terms since you opened this page. Please reload, read them again and resend your request.', 'TERMS_OUTDATED')
   }
   const booking = await prisma.$transaction(async (tx) => {
@@ -100,7 +101,8 @@ router.get('/:referenceCode', lookupLimiter, async (req, res) => {
     return
   }
   const now = new Date()
-  const { rental, mobilization } = calculateQuote(items, b.vatEnabled)
+  const { rental, mobilization } = calculateQuote(items, b.vatRate)
+  const delivery = deliveryOf(b)
   const payable = b.status === 'QUOTED' || (PAYABLE_STATUSES.includes(b.status) && b.status !== 'COMPLETED')
   res.json({
     access: 'full',
@@ -125,6 +127,7 @@ router.get('/:referenceCode', lookupLimiter, async (req, res) => {
       earlierUnits: i.swaps.map((s) => ({ name: s.fleetItem.name, registrationOrAssetCode: s.fleetItem.registrationOrAssetCode, from: s.onSiteFrom, to: s.onSiteTo })),
       monthlyRate: i.monthlyRateSnapshot,
       mobilizationFee: i.mobilizationFee,
+      deliveryLabel: delivery.label(i.fleetItem.category),
       startMeterReading: i.startMeterReading,
       endMeterReading: i.endMeterReading,
     })),
@@ -134,12 +137,15 @@ router.get('/:referenceCode', lookupLimiter, async (req, res) => {
     quotedAt: b.quotedAt,
     holdExpiresAt: b.status === 'APPROVED' ? b.holdExpiresAt : null,
     closureReason: b.closureReason,
-    quote: b.totalQuoteAmount === null ? null : { rental, mobilization, ...adjustments(items), vatAmount: b.vatAmount, total: b.totalQuoteAmount, upfrontDue: upfrontDue(b) },
+    quote: b.totalQuoteAmount === null ? null : { rental, mobilization, ...adjustments(items), vatRate: b.vatRate, vatAmount: b.vatAmount, total: b.totalQuoteAmount, upfrontDue: upfrontDue(b) },
     amountPaid: b.amountPaid ?? 0,
     nextPayment: b.status === 'ACTIVE' || b.status === 'OVERDUE' ? nextPayment(b, now) : null,
     payments: b.payments.map((p) => ({ reference: p.mpesaOrBankRef, amountKes: p.amountKes, date: p.createdAt })),
     paymentInstructions: payable ? paymentInstructions(b.referenceCode) : null,
-    terms: termsByVersion(b.termsVersion),
+    delivery: { term: delivery.term, note: delivery.note },
+    termsVersion: b.termsVersion,
+    /** Null when the version is unknown. The page then says so, and never shows another one. */
+    terms: await acceptedAgreement(b.termsVersion),
     termsAcceptedAt: b.termsAcceptedAt,
   })
 })

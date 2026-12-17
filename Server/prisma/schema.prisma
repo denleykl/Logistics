@@ -59,6 +59,12 @@ enum FleetCategory {
   HEAVY_EXCAVATION
 }
 
+/// What a quoted delivery price covers.
+enum DeliveryBasis {
+  ONE_WAY /// the trip to site; collection is quoted separately
+  ROUND_TRIP /// the trip to site and back
+}
+
 enum MeterUnit {
   HOURS
   KM
@@ -126,6 +132,13 @@ model Booking {
   // Totals for every machine together. Set when a quote is sent, and kept in step when a machine is
   // removed, a lease is extended or a breakdown is credited.
   vatEnabled       Boolean @default(false)
+  /// The rules this booking was quoted under, copied from src/lib/rules.ts when the official quote is
+  /// sent. Later changes to the rules never reach it. 0.16 = 16%; null = no VAT on this quote.
+  vatRate                Float?
+  /// Null on quotes from before this was recorded: they just say "Delivery".
+  deliveryBasis          DeliveryBasis?
+  /// A lost day is credited at the monthly rate divided by this. Null until quoted.
+  breakdownCreditDivisor Int?
   vatAmount        Int? // null = VAT not applied
   totalQuoteAmount Int?
 
@@ -137,7 +150,9 @@ model Booking {
 
   termsAccepted   Boolean   @default(false)
   termsAcceptedAt DateTime?
+  /// The agreement this client accepted. The database refuses to change it afterwards.
   termsVersion    String?
+  agreement       AgreementVersion? @relation(fields: [termsVersion], references: [version], onDelete: Restrict, onUpdate: Restrict)
 
   staffNotes    String?
   closureReason String? // shown to the client on REJECTED / CANCELLED
@@ -306,6 +321,21 @@ model Inquiry {
   createdAt   DateTime   @default(now())
 
   @@index([handledAt, createdAt])
+}
+
+/// The full text of every agreement that has been in force. Written once, by src/lib/agreements.ts, when a
+/// version first goes live. A database trigger (see migration) refuses any change or deletion.
+model AgreementVersion {
+  version       String    @id // DL-2026.2
+  effectiveDate String
+  /// [{ title, text }]
+  summary       Json      @db.Json
+  /// [{ heading, clauses: [] }]
+  sections      Json      @db.Json
+  /// SHA-256 of the wording, checked against content/agreements/ every time the server starts.
+  contentHash   String
+  publishedAt   DateTime  @default(now())
+  bookings      Booking[]
 }
 
 /// Append-only. A database trigger (see migration) rejects changes to logged facts.

@@ -15,7 +15,8 @@ export interface BillableItem extends Line {
   breakdowns: { creditKes: number; transportKes: number; daysAdded: number; resolvedAt: Date | null }[]
 }
 export interface BillableBooking<T extends BillableItem = BillableItem> {
-  vatEnabled: boolean
+  /** Null: no VAT. */
+  vatRate: number | null
   amountPaid: number | null
   items: T[]
 }
@@ -52,7 +53,7 @@ function schedule(booking: BillableBooking) {
   let net = 0
   return chargesOf(booking).map((charge) => {
     net += charge.net
-    return { ...charge, cost: withVat(Math.max(0, net - credits), booking.vatEnabled) }
+    return { ...charge, cost: withVat(Math.max(0, net - credits), booking.vatRate) }
   })
 }
 

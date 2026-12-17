@@ -3,9 +3,10 @@ import { config } from '../config'
 import { nextPayment, owedBy } from './billing'
 import { openBreakdown, unitLabel, type BookingWithItems, type ItemWithUnit, type PaymentOutcome } from './booking-state-machine'
 import { formatDate, formatDateTime } from './dates'
+import { capitalise, deliveryOf } from './delivery'
 import { sendEmail, type DeliveryResult } from './email'
 import { paymentInstructions } from './payment-instructions'
-import { formatKes, liveItems, upfrontDue } from './pricing'
+import { formatKes, liveItems, percent, upfrontDue } from './pricing'
 import { prisma } from './prisma'
 import { sendSms } from './sms'
 import { trackingUrl } from './tracking'
@@ -54,7 +55,6 @@ const { company } = config
 const months = (n: number) => `${n} ${n === 1 ? 'month' : 'months'}`
 const meter = (i: ItemWithUnit, value: number | null) =>
   value === null ? 'Not recorded' : `${value.toLocaleString('en-KE')} ${i.fleetItem.meterUnit === 'HOURS' ? 'hours' : 'km'}`
-const capitalise = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 const contactLine = () => {
   const ways = [company.phone && `call ${company.phone}`, company.email && `email ${company.email}`].filter(Boolean)
   return ways.length ? `Questions? ${capitalise(ways.join(' or '))}.` : 'Questions? Reply to this email.'
@@ -65,9 +65,6 @@ const named = (items: ItemWithUnit[]) => (items.length === 1 ? unitLabel(items[0
 const brief = (items: ItemWithUnit[]) => (items.length === 1 ? items[0].fleetItem.name : `${items.length} machines`)
 const earliestEnd = (items: ItemWithUnit[]) => items.map((i) => i.endDate).filter((d) => d !== null).sort((a, b) => a.getTime() - b.getTime())[0]
 const day = (date: Date | null | undefined) => (date ? formatDate(date) : 'a date to be confirmed')
-/** Heavy plant cannot drive to site, so it goes on a low-bed. Delivery is always one way. */
-const delivery = (i: ItemWithUnit) => (['EARTHMOVING', 'HEAVY_EXCAVATION'].includes(i.fleetItem.category) ? 'One-way low-bed delivery' : 'One-way delivery')
-const collectionNote = 'Return collection at the end of the hire is not included. We quote it separately.'
 const days = (n: number) => `${n} ${n === 1 ? 'day' : 'days'}`
 
 /** What a closed breakdown means for the client's lease: one sentence for email, one short one for SMS. */
@@ -116,6 +113,9 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
   const hello = `Hello ${b.clientName},`
   const view = { label: 'View your booking', url }
   const due = upfrontDue(b)
+  // As fixed in this booking's quote, whatever the rules say today.
+  const delivery = deliveryOf(b)
+  const vat = b.vatRate === null ? null : `VAT (${percent(b.vatRate)})`
   const paid = b.amountPaid ?? 0
   const all = liveItems(b)
   const items = about ?? all
@@ -147,19 +147,19 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
         rows: [
           ...items.flatMap((i): Row[] => [
             [`${one ? '' : `${unitLabel(i.fleetItem)}: `}${months(i.durationMonths)} × ${formatKes(i.monthlyRateSnapshot)}`, formatKes(i.durationMonths * i.monthlyRateSnapshot)],
-            [`${delivery(i)}${one ? ' to your site' : `, ${i.fleetItem.registrationOrAssetCode}`} (mobilization)`, formatKes(i.mobilizationFee ?? 0)],
+            [`${delivery.label(i.fleetItem.category)}${one ? ' to your site' : `, ${i.fleetItem.registrationOrAssetCode}`} (mobilization)`, formatKes(i.mobilizationFee ?? 0)],
           ]),
-          ...(b.vatAmount === null ? [] : [['VAT (16%)', formatKes(b.vatAmount)] as Row]),
+          ...(vat ? [[vat, formatKes(b.vatAmount ?? 0)] as Row] : []),
         ],
         total: ['Total', formatKes(b.totalQuoteAmount ?? 0)],
         outro: [
-          `When you are ready, reply with your LPO or call us and we will reserve the ${machine}. The first month plus one-way delivery${one ? '' : ' for all of them'} (${formatKes(due)}) is then due before we deliver.`,
-          collectionNote,
+          `When you are ready, reply with your LPO or call us and we will reserve the ${machine}. The first month plus ${delivery.term}${one ? '' : ' for all of them'} (${formatKes(due)}) is then due before we deliver.`,
+          ...(delivery.note ? [delivery.note] : []),
           paymentRows(b).length ? `To keep your money safe, please pay only after we confirm that the ${machine} ${is} reserved for you, and only to these details:` : noPaymentDetails,
         ],
         payment: paymentRows(b),
         action: { label: 'See your quote', url },
-        sms: `${company.name}: your quote ${ref} is ready: ${formatKes(b.totalQuoteAmount ?? 0)} for ${one ? months(items[0].durationMonths) : brief(items)}, one-way delivery included. See it here: ${url}`,
+        sms: `${company.name}: your quote ${ref} is ready: ${formatKes(b.totalQuoteAmount ?? 0)} for ${one ? months(items[0].durationMonths) : brief(items)}, ${delivery.term} included. See it here: ${url}`,
       }
     case 'APPROVED': {
       const deadline = b.holdExpiresAt ? formatDateTime(b.holdExpiresAt) : null
@@ -169,10 +169,10 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
         heading: `Your ${machine} ${is} reserved`,
         intro: [hello, `${capitalise(yours)} ${is} now held for you${deadline ? ` until ${deadline}` : ''}. After that ${one ? 'it' : 'they'} may go to another client, so if you need more time, please call us before then.`],
         rows: [
-          ...(one ? [] : items.map((i): Row => [unitLabel(i.fleetItem), `${formatKes(i.monthlyRateSnapshot)} + ${formatKes(i.mobilizationFee ?? 0)} one-way delivery`])),
-          ...(b.vatEnabled && !one ? [['VAT (16%)', 'Included in the amount below'] as Row] : []),
+          ...(one ? [] : items.map((i): Row => [unitLabel(i.fleetItem), `${formatKes(i.monthlyRateSnapshot)} + ${formatKes(i.mobilizationFee ?? 0)} ${delivery.term}`])),
+          ...(vat && !one ? [[vat, 'Included in the amount below'] as Row] : []),
         ],
-        total: [one ? 'Due now (first month + one-way delivery)' : 'Due now (first month + one-way delivery, all machines)', formatKes(due)],
+        total: [one ? `Due now (first month + ${delivery.term})` : `Due now (first month + ${delivery.term}, all machines)`, formatKes(due)],
         outro: rows.length ? (config.payments.paybill ? [paymentInstructions(ref).mpesa!.limitNote] : []) : [noPaymentDetails],
         payment: rows,
         action: view,
@@ -245,11 +245,11 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
         rows: one ? [] : items.map((i): Row => [unitLabel(i.fleetItem), `Ends ${day(i.endDate)}`]),
         outro: [
           `To keep ${it}: contact us before the end date so we can confirm the new dates with you.`,
-          `To return ${it}: have ${one ? 'the machine' : 'each machine'} clean, accessible and ready to load on the end date. We will send you a separate quote for collection and agree a time with you.`,
+          `To return ${it}: have ${one ? 'the machine' : 'each machine'} clean, accessible and ready to load on the end date. ${b.deliveryBasis === 'ONE_WAY' ? 'We will send you a separate quote for collection and agree a time with you.' : 'We will agree a collection time with you.'}`,
           contactLine(),
         ],
         action: view,
-        sms: `${company.name}: lease ${ref} (${brief(items)}) ends ${ends}. Contact us to renew, or for a collection quote.${company.phone ? ` ${company.phone}` : ''}`,
+        sms: `${company.name}: lease ${ref} (${brief(items)}) ends ${ends}. Contact us to renew, or ${b.deliveryBasis === 'ONE_WAY' ? 'for a collection quote' : 'to arrange collection'}.${company.phone ? ` ${company.phone}` : ''}`,
       }
     }
     case 'PAYMENT_REMINDER': {

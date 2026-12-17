@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { before, test } from 'node:test'
+import { after, before, test } from 'node:test'
 import { migrate, query, resetDatabase } from './harness'
 
 /** Upgrades a database that has lived through both the freight and the wet-lease eras. */
@@ -24,6 +24,8 @@ before(async () => {
     INSERT INTO "ActivityLog" (id, "bookingId", "staffUserId", action) VALUES ('a1', 'q1', 's1', 'QUOTE_SENT');`)
   await migrate(2)
 })
+
+after(async () => (await import('../src/lib/prisma')).prisma.$disconnect())
 
 test('lease bookings, payments and history move across', async () => {
   const bookings = await query<{ referenceCode: string; status: string; siteLocation: string; amountPaid: number; paymentReference: string }>('SELECT * FROM "Booking" ORDER BY "referenceCode"')
@@ -83,8 +85,37 @@ test('bookings with one machine become bookings with a list of one, and nothing 
   await assert.rejects(query(`UPDATE "BookingItem" SET "fleetItemId" = 'u2' WHERE "bookingId" = 'b3'`), /one_lock_per_fleet_item/)
 })
 
+test('bookings already accepted get their agreement stored word for word, and the rules they were quoted under', async () => {
+  await resetDatabase()
+  await migrate(0, 6)
+  const statuses = ['PENDING_REVIEW', 'QUOTED', 'ACTIVE', 'CANCELLED', 'COMPLETED']
+  const versions = ['DL-2026.2', 'DL-2026.1', 'DL-2026.2', null, 'DL-1999.1']
+  for (const [n, status] of statuses.entries()) {
+    await query(`INSERT INTO "Booking" (id, "referenceCode", status, "clientName", "companyName", "clientEmail", "siteLocation", "vatEnabled", "vatAmount", "totalQuoteAmount", "termsAccepted", "termsAcceptedAt", "termsVersion", "updatedAt")
+      VALUES ($1, $1, $2::"BookingStatus", 'K', 'K Ltd', 'k@x.co', 'Ruiru', $3, $4, 1160000, true, now(), $5, now())`, [`b${n}`, status, n === 1 || n === 2, n === 1 || n === 2 ? 160_000 : null, versions[n]])
+  }
+  const before = await query('SELECT * FROM "Booking" ORDER BY id')
+  await migrate(6)
+
+  const rows = await query<Record<string, unknown>>('SELECT * FROM "Booking" ORDER BY id')
+  assert.deepEqual(rows.map((r) => [r.vatRate, r.deliveryBasis, r.breakdownCreditDivisor]), [[null, null, null], [0.16, null, 30], [0.16, null, 30], [null, null, 30], [null, null, 30]])
+  assert.deepEqual(rows.map(({ vatRate, deliveryBasis, breakdownCreditDivisor, ...rest }) => rest), before, 'nothing else changed')
+
+  const { checkAgreements, acceptedAgreement } = await import('../src/lib/agreements')
+  const { readAgreementFiles } = await import('../src/lib/agreement-files')
+  const folder = process.env.AGREEMENTS_DIR!
+  await checkAgreements('DL-2026.2', folder) // the stored copies match their files, or this throws
+  const files = new Map(readAgreementFiles(folder).map((f) => [f.version, f.file?.terms]))
+  for (const version of ['DL-2026.1', 'DL-2026.2']) assert.deepEqual(await acceptedAgreement(version), files.get(version))
+  assert.deepEqual([await acceptedAgreement('DL-1999.1'), await acceptedAgreement(null)], [null, null])
+  await query(`UPDATE "Booking" SET "staffNotes" = 'still works' WHERE id = 'b4'`)
+  await assert.rejects(query(`UPDATE "Booking" SET "vatRate" = NULL WHERE id = 'b1'`), /vat_rate_recorded/)
+  await assert.rejects(query(`UPDATE "Booking" SET "breakdownCreditDivisor" = NULL WHERE id = 'b2'`), /credit_rule_recorded/)
+})
+
 test('a new database gets no legacy schema', async () => {
   await resetDatabase()
   await migrate()
   assert.deepEqual(await query(`SELECT nspname FROM pg_namespace WHERE nspname = 'legacy_freight'`), [])
+  assert.deepEqual(await query('SELECT version FROM "AgreementVersion"'), [], 'nor agreements nobody has accepted')
 })

@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client'
 import type { NextFunction, Request, Response } from 'express'
 import { ZodError } from 'zod'
+import { AgreementError } from '../lib/agreements'
 import { HttpError } from '../lib/errors'
 
 /** Walks `cause` and driver-adapter wrappers looking for a low-level network error code. */
@@ -21,6 +22,7 @@ export interface DescribedError {
 
 export function describeError(error: unknown): DescribedError {
   if (error instanceof HttpError) return { status: error.status, body: { error: error.message, code: error.code, fields: error.fields }, log: false }
+  if (error instanceof AgreementError) return { status: 503, body: { error: 'We cannot take new requests for a moment. Please try again later, or call us.', code: 'AGREEMENT_CHANGED' }, log: true }
   if (error instanceof ZodError) {
     const fields: Record<string, string> = {}
     for (const issue of error.issues) fields[issue.path.join('.') || 'form'] ??= issue.message

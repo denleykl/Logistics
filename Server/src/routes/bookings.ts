@@ -5,10 +5,12 @@ import {
   approve, canTransition, close, extendLease, handOver, holdersOf, isLate, removeMachine, reportBreakdown, resolveBreakdown, sendQuote,
   swapMachine, takeBack, verifyPayment, withItems, type Resolution,
 } from '../lib/booking-state-machine'
+import { deliveryOf } from '../lib/delivery'
 import { notFound } from '../lib/errors'
 import { inBackground, notifyClient } from '../lib/notifications'
 import { adjustments, liveItems, upfrontDue } from '../lib/pricing'
 import { prisma } from '../lib/prisma'
+import { rules } from '../lib/rules'
 import { trackingKey } from '../lib/tracking'
 import {
   breakdownSchema, closeSchema, extendSchema, handoverSchema, listBookingsSchema, notesSchema, paymentSchema, removeSchema, replaceSchema, resolveSchema,
@@ -85,6 +87,8 @@ router.get('/:id', async (req, res) => {
     // The client is still looking at the old list, until a revised quote goes out.
     changedSinceQuote: booking.status === 'QUOTED' && booking.auditLogs.some((a) => ['MACHINE_SWAPPED', 'MACHINE_REMOVED'].includes(a.action) && a.createdAt > booking.quotedAt!),
     trackingKey: trackingKey(booking.referenceCode),
+    /** What sending the quote now would fix on this booking. */
+    currentRules: { ...rules, deliveryTerm: deliveryOf(rules).term },
     nextStatuses: targets.filter((t) => canTransition(booking.status, t)),
   })
 })
