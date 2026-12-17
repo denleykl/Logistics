@@ -72,9 +72,10 @@ export const COPY = {
 
 /** Puts the test values in place. Returns the live objects, for tests that change one. */
 export async function fixSettings() {
-  const { rules, business, copy } = await import('../src/settings')
+  const { rules, business, copy, showcase } = await import('../src/settings')
+  Object.assign(showcase, { deployments: [], testimonials: [], yard: [], machines: {} })
   // Copied, so that a test may change a word without changing it for the next one.
-  return { rules: Object.assign(rules, structuredClone(RULES)), business: Object.assign(business, structuredClone(BUSINESS)), copy: Object.assign(copy, structuredClone(COPY)) }
+  return { rules: Object.assign(rules, structuredClone(RULES)), business: Object.assign(business, structuredClone(BUSINESS)), copy: Object.assign(copy, structuredClone(COPY)), showcase }
 }
 
 export async function startApp() {

@@ -1115,6 +1115,134 @@ test('the booking prefix is a setting, the count carries on, and old references 
   }
 })
 
+const say = (b: { ref: string; key: string }, body: unknown, key = b.key, from?: string) => app.call('POST', `/api/quote/${b.ref}/messages`, { body }, { ...(key ? { 'x-tracking-key': key } : {}), ...(from ? { 'x-forwarded-for': from } : {}) })
+type Said = { author: string; body: string; revision: number | null }
+const thread = async (b: { ref: string; key: string }) => (await track(b)).messages as Said[]
+
+test('the conversation writes down every step by itself, with what changed and why', async () => {
+  const b = await submit([machine(await addUnit()), machine(await addUnit()), machine(await addUnit())])
+  assert.deepEqual(await thread(b), [])
+  await quote(b.id, 40_000, { note: 'Delivery includes the escort.' })
+  await answer(b, 'accept', kenyan)
+  await onItem(b.id, 'swap', { fleetItemId: await addUnit() }, 0)
+  await onItem(b.id, 'remove', { reason: 'STAFF-ONLY he argued about price' }, 2)
+  await quote(b.id, 45_000, { applyVat: true, note: 'You asked for a lighter machine.' })
+  await accept(b.id, { via: 'LPO', note: 'STAFF-ONLY LPO 4471' })
+  await act(b.id, 'approve')
+  await act(b.id, 'payments', bank(500_000, 'THREAD0001'))
+  await act(b.id, 'payments', bank(2_000_000, 'THREAD0002'))
+  await onItem(b.id, 'handover', handover, 0)
+  await onItem(b.id, 'remove', { reason: 'You no longer need it' }, 1)
+  const item = (await detail(b.id)).items[0]
+  await onItem(b.id, 'extend', { months: 2, endDate: item.endDate }, 0)
+  await onItem(b.id, 'breakdown', fault({ notes: 'STAFF-ONLY old hose, our mistake', notifyClient: false }), 0)
+  await onItem(b.id, 'breakdown/resolve', fixed(), 0)
+  await onItem(b.id, 'breakdown', fault({ notes: 'STAFF-ONLY pump' }), 0)
+
+  const said = await thread(b)
+  const wanted = [
+    /^Version 1 of the quote was sent\. Total: KES 6,600,000\.\n\nFrom our team: Delivery includes the escort\.$/,
+    /^Version 1 of the quote was accepted online\.$/,
+    /takes the place of .* A new version of the quote will follow\.$/,
+    /was taken off this booking\. A new version of the quote will follow\.$/,
+    /^Version 2 of the quote was sent\. It replaces version 1\. Total: KES [\d,]+, with VAT\.\n\nFrom our team: You asked for a lighter machine\.\n\nWhat changed:\n• /,
+    /^Version 2 of the quote was accepted with an LPO\.$/,
+    /^We received KES 500,000, receipt THREAD0001\.$/,
+    /^We received KES 2,000,000, receipt THREAD0002\. The first payment is complete\.$/,
+    /was handed over\. Its lease runs until /,
+    /was taken off this booking\. Reason: You no longer need it$/,
+    /was extended by 2 months, to .* New total: KES /,
+    /is ready to work again\. 1 day was added free/, // the breakdown before it was kept quiet, as staff chose
+    /^A breakdown was logged on .*keep it switched off/,
+  ]
+  assert.equal(said.length, wanted.length, JSON.stringify(said.map((m) => m.body), null, 1))
+  wanted.forEach((text, i) => assert.match(said[i].body, text))
+  assert.ok(said.every((m) => m.author === 'SYSTEM'))
+  assert.deepEqual(said.map((m) => m.revision).slice(0, 6), [1, 1, null, null, 2, 2])
+  assert.match(said[4].body, /VAT[\s\S]*Total: KES/)
+  assert.ok(!said.some((m) => /undefined|null|NaN/.test(m.body)))
+
+  // A step that fails leaves no trace in the conversation.
+  assert.equal((await act(b.id, 'payments', bank(10, 'THREAD0001'))).status, 409)
+  assert.equal((await thread(b)).length, wanted.length)
+
+  const no = await bookingAt('QUOTED')
+  await answer(no, 'decline', { reason: 'Found one nearer' })
+  assert.match((await thread(no)).at(-1)!.body, /declined by the client\. Their reason: Found one nearer$/)
+})
+
+test('client and staff write to each other, and the other side gets an email', async () => {
+  const { flushNotifications, postedMessage, renderHtml } = await import('../src/lib/notifications')
+  const b = await bookingAt('QUOTED')
+  const row = async () => (await app.call('GET', `/api/bookings?q=${b.ref}`, undefined, admin)).body.items[0]
+  assert.equal((await row()).awaitingReply, false, 'what the system wrote needs no answer')
+  assert.equal((await say(b, 'Can you deliver on Sunday?')).status, 201)
+  assert.equal((await row()).awaitingReply, true)
+  assert.equal((await act(b.id, 'messages', { body: 'Yes.\n\nFrom 7am.' }, operations)).status, 201)
+  assert.equal((await row()).awaitingReply, false)
+  await flushNotifications()
+  assert.deepEqual((await events(b.id)).filter((e) => e.startsWith('MESSAGE')).sort(), ['MESSAGE_TO_CLIENT:email', 'MESSAGE_TO_STAFF:email'], 'email only, to the other side')
+  const to = await query<{ to: string }>(`SELECT metadata->>'to' AS to FROM "AuditLog" WHERE "bookingId" = $1 AND metadata->>'event' LIKE 'MESSAGE%' ORDER BY metadata->>'event'`, [b.id])
+  assert.deepEqual(to.map((r) => r.to), ['kamau@example.com', 'ops@example.com'])
+
+  const [mine, theirs] = (await thread(b)).slice(-2)
+  assert.deepEqual([mine.author, mine.body, mine.revision, theirs.author, theirs.body], ['CLIENT', 'Can you deliver on Sunday?', 1, 'STAFF', 'Yes.\n\nFrom 7am.'])
+  assert.ok(!('staffUser' in theirs) && !JSON.stringify(await track(b)).includes('"Ops"'), 'clients are not told which member of staff')
+  assert.equal((await detail(b.id)).messages.at(-1).staffUser.name, 'Ops')
+
+  const { withItems } = await import('../src/lib/booking-state-machine')
+  const { prisma } = await import('../src/lib/prisma')
+  const booking = await prisma.booking.findUniqueOrThrow({ where: { id: b.id }, include: withItems })
+  const html = renderHtml(postedMessage('STAFF', booking, '<img src=x onerror=alert(1)>\nSecond line'))
+  assert.ok(html.includes('&lt;img src=x') && !html.includes('<img'))
+  assert.equal(postedMessage('CLIENT', booking, 'x').sms, undefined)
+})
+
+test('internal notes never reach the conversation, and nobody writes in a booking that is not theirs', async () => {
+  const [b, other] = [await bookingAt('QUOTED'), await bookingAt('QUOTED')]
+  await app.call('PATCH', `/api/bookings/${b.id}/notes`, { staffNotes: 'STAFF-ONLY slow payer' }, admin)
+  for (const key of ['', 'wrong', other.key]) assert.deepEqual([(await say(b, 'Hello', key)).status, (await say(b, 'Hello', key)).body.code], [403, 'PRIVATE_LINK_NEEDED'])
+  assert.equal((await app.call('POST', `/api/bookings/${b.id}/messages`, { body: 'Hello' })).status, 401)
+  assert.equal((await app.call('POST', `/api/quote/${b.ref}/messages`, { body: 'Hello', author: 'STAFF', staffUserId: 'adm' }, { 'x-tracking-key': b.key })).status, 201)
+  assert.equal((await thread(b)).at(-1)!.author, 'CLIENT', 'a client cannot sign as staff')
+  assert.ok(!JSON.stringify(await track(b)).includes('STAFF-ONLY'))
+  assert.ok(!JSON.stringify(await query('SELECT * FROM "BookingMessage"')).includes('STAFF-ONLY'))
+  const limited = (await app.call('GET', `/api/quote/${b.ref}`)).body
+  assert.deepEqual([limited.access, limited.messages], ['limited', undefined])
+  assert.equal((await thread(other)).length, 1)
+})
+
+test('messages are cleaned, kept short and limited', async () => {
+  const b = await bookingAt('QUOTED')
+  for (const body of ['', '   \n ', '\u200B\u202E\u0000', undefined, 5, 'x'.repeat(2001)]) assert.ok((await say(b, body)).body.fields?.body, String(body).slice(0, 10))
+  assert.equal((await say(b, '  Hi\u0000 \u202Ethere\r\n\r\n\r\n\r\n<b>bold</b> 👷🏾‍♂️ ')).status, 201)
+  assert.equal((await thread(b)).at(-1)!.body, 'Hi there\n\n<b>bold</b> 👷🏾‍♂️', 'text is kept as typed and escaped where it is shown')
+  // Nineteen more are fine, even all at once. The next one waits, from any address.
+  const burst = await Promise.all(Array.from({ length: 24 }, (_, i) => say(b, `Message ${i}`, b.key, `10.9.0.${i}`)))
+  assert.equal(burst.filter((r) => r.status === 201).length, 19)
+  assert.deepEqual([...new Set(burst.filter((r) => r.status !== 201).map((r) => `${r.status} ${r.body.code}`))], ['429 RATE_LIMITED'])
+  assert.equal((await act(b.id, 'messages', { body: 'We are on it.' })).status, 201, 'staff can always answer')
+  const c = await bookingAt('QUOTED')
+  const same = []
+  for (let i = 0; i < 16; i++) same.push((await say(c, `Again ${i}`, c.key, '10.9.1.1')).status)
+  assert.deepEqual([same.slice(0, 15).every((s) => s === 201), same[15]], [true, 429])
+})
+
+test('extra machine details from content/ are added to the catalog, and nothing changes without them', async () => {
+  const { showcase } = await fixSettings()
+  const id = await addUnit({ specs: { year: '2019', Engine: '74 hp' }, imageUrl: 'https://x.example/old.jpg' })
+  const read = async () => (await app.call('GET', '/api/quote/fleet')).body.find((i: { id: string }) => i.id === id)
+  const before = await read()
+  assert.deepEqual([before.specs, before.imageUrl, before.attachments, before.specSheet], [{ year: '2019', Engine: '74 hp' }, 'https://x.example/old.jpg', null, null])
+  showcase.machines[before.registrationOrAssetCode] = { photo: '/showcase/a.jpg', year: 2021, operatingWeight: '8,070 kg', attachments: 'Two buckets', specSheet: '/showcase/a.pdf' }
+  try {
+    const now = await read()
+    assert.deepEqual([now.specs, now.imageUrl, now.attachments, now.specSheet], [{ year: '2021', Engine: '74 hp', 'Operating weight': '8,070 kg' }, '/showcase/a.jpg', 'Two buckets', '/showcase/a.pdf'])
+  } finally {
+    await fixSettings()
+  }
+})
+
 test('a callback needs only a name, a number and a few words, and waits until staff deal with it', async () => {
   const ask = (over: Record<string, unknown> = {}, headers = {}) => app.call('POST', '/api/inquiries', { name: 'Achieng Otieno', phone: '0110 222 333', message: 'Digging a trench in Kisumu, not sure which machine', ...over }, headers)
   assert.equal((await ask()).status, 201)

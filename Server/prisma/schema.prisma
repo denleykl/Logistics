@@ -146,7 +146,7 @@ model Booking {
 
   // Totals for every machine together. Set when a quote is sent, and kept in step when a machine is
   // removed, a lease is extended or a breakdown is credited.
-  vatEnabled       Boolean @default(false)
+  vatEnabled             Boolean        @default(false)
   /// The rules this booking was quoted under, copied from src/lib/rules.ts when the official quote is
   /// sent. Later changes to the rules never reach it. 0.16 = 16%; null = no VAT on this quote.
   vatRate                Float?
@@ -154,8 +154,8 @@ model Booking {
   deliveryBasis          DeliveryBasis?
   /// A lost day is credited at the monthly rate divided by this. Null until quoted.
   breakdownCreditDivisor Int?
-  vatAmount        Int? // null = VAT not applied
-  totalQuoteAmount Int?
+  vatAmount              Int? // null = VAT not applied
+  totalQuoteAmount       Int?
 
   /// Receipt code that completed the upfront payment. Every receipt is in Payment.
   paymentReference String?   @unique
@@ -163,7 +163,7 @@ model Booking {
   amountPaid       Int?
   paidAt           DateTime?
 
-  termsAccepted   Boolean   @default(false)
+  termsAccepted   Boolean           @default(false)
   termsAcceptedAt DateTime?
   /// The agreement this client accepted. The database refuses to change it afterwards.
   termsVersion    String?
@@ -172,18 +172,19 @@ model Booking {
   staffNotes    String?
   closureReason String? // shown to the client on REJECTED / CANCELLED
 
-  quotedAt      DateTime?
+  quotedAt           DateTime?
   /// A machine was swapped or removed after the quote went out. Cleared by the next quote.
-  quoteOutdatedAt DateTime?
+  quoteOutdatedAt    DateTime?
   /// The client turned the quote down. The status is CANCELLED, and closureReason is in their words.
   declinedByClientAt DateTime?
-  approvedAt    DateTime?
-  holdExpiresAt DateTime?
-  completedAt   DateTime? // the last machine came back
+  approvedAt         DateTime?
+  holdExpiresAt      DateTime?
+  completedAt        DateTime? // the last machine came back
 
   revisions QuoteRevision[]
   payments  Payment[]
   auditLogs AuditLog[]
+  messages  BookingMessage[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -194,31 +195,57 @@ model Booking {
 /// One official quote as it was sent: version 1, 2, 3... A trigger (see migration) refuses any change to
 /// what was sent. The client's answer can be added once, and ended once, when a newer quote replaces it.
 model QuoteRevision {
-  id        String   @id @default(cuid())
+  id        String     @id @default(cuid())
   bookingId String
-  booking   Booking  @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  booking   Booking    @relation(fields: [bookingId], references: [id], onDelete: Restrict)
   number    Int
   /// Every machine, price and rule on the quote. See Snapshot in src/lib/quote-revisions.ts.
-  snapshot  Json     @db.Json
+  snapshot  Json       @db.Json
   /// What is different from the version before, as sentences. Worked out, not typed.
-  changes   Json     @db.Json
+  changes   Json       @db.Json
   /// Why, in the words of staff. The client sees it.
   note      String?
-  sentAt    DateTime @default(now())
+  sentAt    DateTime   @default(now())
   sentById  String?
   sentBy    StaffUser? @relation("sentBy", fields: [sentById], references: [id], onDelete: SetNull)
 
-  acceptedAt     DateTime?
-  acceptedVia    AcceptanceChannel?
+  acceptedAt        DateTime?
+  acceptedVia       AcceptanceChannel?
   /// Who recorded it, when the client did not accept online.
-  acceptedById   String?
-  acceptedBy     StaffUser? @relation("acceptedBy", fields: [acceptedById], references: [id], onDelete: SetNull)
+  acceptedById      String?
+  acceptedBy        StaffUser?         @relation("acceptedBy", fields: [acceptedById], references: [id], onDelete: SetNull)
   /// Staff only: who called, or the LPO number.
-  acceptanceNote String?
+  acceptanceNote    String?
   /// The quote changed afterwards, so this yes no longer counts.
   acceptanceEndedAt DateTime?
+  messages          BookingMessage[]
 
   @@unique([bookingId, number])
+}
+
+enum MessageAuthor {
+  CLIENT
+  STAFF
+  SYSTEM /// written by a booking step: quote sent, payment received...
+}
+
+/// The conversation on a booking. The client reads all of it, so nothing internal belongs here. That goes in
+/// Booking.staffNotes.
+model BookingMessage {
+  id          String         @id @default(cuid())
+  bookingId   String
+  booking     Booking        @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  author      MessageAuthor
+  body        String
+  /// Who typed it, for STAFF. The client sees only the company name.
+  staffUserId String?
+  staffUser   StaffUser?     @relation(fields: [staffUserId], references: [id], onDelete: SetNull)
+  /// The quote version it is about, if any.
+  revisionId  String?
+  revision    QuoteRevision? @relation(fields: [revisionId], references: [id], onDelete: Restrict)
+  createdAt   DateTime       @default(now())
+
+  @@index([bookingId, createdAt])
 }
 
 /// One machine in a booking, with its own dates, price and handover record.
@@ -349,19 +376,20 @@ model Payment {
 }
 
 model StaffUser {
-  id           String     @id @default(cuid())
-  email        String     @unique // stored lowercase
+  id           String           @id @default(cuid())
+  email        String           @unique // stored lowercase
   passwordHash String
   name         String
-  role         StaffRole  @default(OPERATIONS)
-  isActive     Boolean    @default(true)
+  role         StaffRole        @default(OPERATIONS)
+  isActive     Boolean          @default(true)
   payments     Payment[]
   auditLogs    AuditLog[]
   inquiries    Inquiry[]
-  quotesSent     QuoteRevision[] @relation("sentBy")
-  acceptances    QuoteRevision[] @relation("acceptedBy")
-  createdAt    DateTime   @default(now())
-  updatedAt    DateTime   @default(now()) @updatedAt
+  quotesSent   QuoteRevision[]  @relation("sentBy")
+  acceptances  QuoteRevision[]  @relation("acceptedBy")
+  messages     BookingMessage[]
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @default(now()) @updatedAt
 }
 
 /// A callback request from the homepage. Not a booking: no machine, dates or KRA PIN.

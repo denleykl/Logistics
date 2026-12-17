@@ -10,7 +10,7 @@ const memory = globalThis as { lastSite?: unknown }
  * Part of the key under which Next keeps the answer. Raise it whenever `Site` in types.ts gains something
  * the pages depend on. An answer kept by an older build is then never shown to the newer one.
  */
-const SHAPE = 4
+const SHAPE = 5
 
 /** What the pages cannot do without, as "path: type". */
 const NEEDED = {

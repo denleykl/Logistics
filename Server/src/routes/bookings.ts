@@ -7,13 +7,14 @@ import {
 } from '../lib/booking-state-machine'
 import { deliveryOf } from '../lib/delivery'
 import { notFound } from '../lib/errors'
-import { inBackground, notifyClient } from '../lib/notifications'
+import { isAwaitingReply, messagesOf, postMessage } from '../lib/messages'
+import { inBackground, notifyClient, notifyPosted } from '../lib/notifications'
 import { isAccepted } from '../lib/quote-revisions'
 import { adjustments, liveItems, upfrontDue } from '../lib/pricing'
 import { prisma } from '../lib/prisma'
 import { trackingKey } from '../lib/tracking'
 import {
-  breakdownSchema, closeSchema, recordAcceptanceSchema, extendSchema, handoverSchema, listBookingsSchema, notesSchema, paymentSchema, removeSchema, replaceSchema, resolveSchema,
+  breakdownSchema, closeSchema, recordAcceptanceSchema, extendSchema, handoverSchema, listBookingsSchema, messageSchema, notesSchema, paymentSchema, removeSchema, replaceSchema, resolveSchema,
   returnSchema, sendQuoteSchema, swapSchema,
 } from '../lib/validation'
 import { rules } from '../settings'
@@ -54,6 +55,7 @@ router.get('/', async (req, res) => {
           },
         },
         revisions: { orderBy: { number: 'desc' }, take: 1, select: { number: true, acceptedAt: true, acceptanceEndedAt: true } },
+        messages: { where: { author: { not: 'SYSTEM' } }, orderBy: { createdAt: 'desc' }, take: 1, select: { author: true } },
       },
       orderBy: { createdAt: 'desc' },
       skip: (page - 1) * PAGE_SIZE,
@@ -63,7 +65,7 @@ router.get('/', async (req, res) => {
     prisma.booking.groupBy({ by: ['status'], where: search, _count: true }),
   ])
   const counts = Object.fromEntries(groups.map((g) => [g.status, g._count])) as Partial<Record<BookingStatus, number>>
-  res.json({ items: items.map(({ revisions, ...b }) => ({ ...b, quoteAccepted: b.status === 'QUOTED' && isAccepted({ revisions }) })), total, page, pageSize: PAGE_SIZE, counts })
+  res.json({ items: items.map(({ revisions, messages, ...b }) => ({ ...b, quoteAccepted: b.status === 'QUOTED' && isAccepted({ revisions }), awaitingReply: isAwaitingReply(messages) })), total, page, pageSize: PAGE_SIZE, counts })
 })
 
 router.get('/:id', async (req, res) => {
@@ -88,6 +90,7 @@ router.get('/:id', async (req, res) => {
     adjustments: adjustments(booking.items),
     nextPayment: ['PAID', 'ACTIVE', 'OVERDUE'].includes(booking.status) ? nextPayment(booking, now) : null,
     quoteAccepted: isAccepted(booking),
+    messages: (await messagesOf(booking.id)).map(({ revision, staffUser, ...m }) => ({ ...m, staffUser, revision: revision?.number ?? null })),
     // The client is still looking at the old list, until a revised quote goes out.
     changedSinceQuote: booking.quoteOutdatedAt !== null,
     trackingKey: trackingKey(booking.referenceCode),
@@ -167,7 +170,7 @@ router.post('/:id/items/:itemId/extend', async (req, res) => {
 router.post('/:id/items/:itemId/breakdown', async (req, res) => {
   const { notifyClient: tellClient, ...input } = breakdownSchema.parse(req.body ?? {})
   const itemId = itemIdOf(req)
-  const booking = await reportBreakdown(idOf(req), itemId, staffOf(res).id, input)
+  const booking = await reportBreakdown(idOf(req), itemId, staffOf(res).id, { ...input, tellClient })
   if (tellClient) inBackground(notifyClient('BREAKDOWN_REPORTED', booking, { items: booking.items.filter((i) => i.id === itemId) }))
   res.json(booking)
 })
@@ -193,6 +196,15 @@ for (const [path, status] of [['reject', 'REJECTED'], ['cancel', 'CANCELLED']] a
     res.json(booking)
   })
 }
+
+/** The client reads this. Notes between staff go through /notes. */
+router.post('/:id/messages', async (req, res) => {
+  const id = idOf(req)
+  const { body } = messageSchema.parse(req.body ?? {})
+  await postMessage(id, body, staffOf(res).id)
+  inBackground(prisma.booking.findUniqueOrThrow({ where: { id }, include: withItems }).then((b) => notifyPosted('CLIENT', b, body)))
+  res.status(201).json({ ok: true })
+})
 
 router.patch('/:id/notes', async (req, res) => {
   const { staffNotes } = notesSchema.parse(req.body ?? {})

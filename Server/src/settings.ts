@@ -3,6 +3,7 @@ import { brand as writtenBrand } from '../content/brand'
 import { business as writtenBusiness } from '../content/business'
 import { copy as writtenCopy } from '../content/copy'
 import { rules as writtenRules } from '../content/rules'
+import { showcase as writtenShowcase } from '../content/showcase'
 import { contrastProblems } from './lib/contrast'
 import { fillCopy, unknownWords } from './lib/fill-copy'
 import { normalizeKenyanPhone } from './lib/phone'
@@ -88,6 +89,30 @@ const brandSchema = z.object({
   mark: z.object({ size: z.number().positive(), path: z.string().regex(/^[Mm][\d\s,.a-zA-Z+-]+$/, 'Use the d="..." part of an SVG path.') }).strict(),
 }).strict()
 
+/** A file the website serves from Client/public/showcase/, or a full address. `kinds` are the file endings allowed. */
+const media = (kinds: string) => optional(
+  (v) => (/^https:\/\/\S+$/.test(v) && URL.canParse(v)) || new RegExp(`^/showcase/(?:[\\w-]+/)*[\\w-]+(?:\\.[\\w-]+)*\\.(?:${kinds})$`, 'i').test(v),
+  `Use '/showcase/name.${kinds.split('|')[0]}' for a file in Client/public/showcase/, a full https:// address, or '' to leave it out. File names take letters, numbers and dashes, no spaces.`,
+)
+const photo = media('jpg|jpeg|png|webp|avif').default('')
+const document = media('pdf|jpg|jpeg|png|webp').default('')
+const maybe = (max: number) => z.string().trim().max(max, `Use ${max} characters at most.`).default('')
+const short = (max: number) => text.max(max, `Use ${max} characters at most.`)
+const showcaseSchema = z.object({
+  deploymentsTitle: text,
+  deployments: z.array(z.object({ title: short(100), place: short(80), period: maybe(40), machine: maybe(80), photo }).strict()).max(12, 'Keep the 12 best at most.'),
+  testimonialsTitle: text,
+  testimonials: z.array(z.object({ quote: short(400), name: short(80), role: maybe(80), company: maybe(100) }).strict()).max(6, 'Keep the 6 best at most.'),
+  yardTitle: text,
+  yard: z.array(z.object({ title: short(100), text: short(300), photo, document }).strict()).max(6, 'Keep 6 at most.'),
+  machines: z.record(
+    z.string().trim().min(2).transform((v) => v.toUpperCase().replace(/\s+/g, ' ')),
+    z.object({ photo, year: whole(1970, 2100).optional(), operatingWeight: maybe(40), attachments: maybe(200), specSheet: document }).strict(),
+  ),
+}).strict()
+
+export type ShowcaseInput = z.input<typeof showcaseSchema>
+export type Showcase = z.output<typeof showcaseSchema>
 export type Copy = z.infer<typeof copySchema>
 export type Brand = z.infer<typeof brandSchema>
 export type Business = z.infer<typeof businessSchema>
@@ -163,9 +188,16 @@ export function readPresentation(rawCopy: unknown, rawBrand: unknown): { copy: C
   }
 }
 
+/** Past jobs and proof. Exported for tests. */
+export function readShowcase(raw: unknown): { showcase: Showcase; problems: string[] } {
+  const s = showcaseSchema.safeParse(raw)
+  return { showcase: s.data ?? (raw as Showcase), problems: problemsIn(s.error).map((p) => `content/showcase.ts, ${p}`) }
+}
+
 const settings = readSettings(writtenBusiness, writtenRules, process.env)
 const presentation = readPresentation(writtenCopy, writtenBrand)
-const problems = [...settings.problems, ...presentation.problems]
+const proof = readShowcase(writtenShowcase)
+const problems = [...settings.problems, ...presentation.problems, ...proof.problems]
 if (problems.length) {
   console.error(`\nThe server cannot start. Fix these in Server/:\n${problems.map((p) => `  - ${p}`).join('\n')}\n`)
   process.exit(1)
@@ -173,6 +205,7 @@ if (problems.length) {
 for (const warning of presentation.warnings) console.warn(`[brand] ${warning}`)
 export const { business, rules } = settings
 export const { copy, brand } = presentation
+export const { showcase } = proof
 
 export const DEMO_NOTE = 'This is a demonstration. The contact and payment details are not real, so please do not call or send money.'
 
@@ -183,6 +216,8 @@ export function publicSite() {
   const { delivery, labels, whatsappGreeting, ...pages } = fillCopy(copy, business, rules)
   const hello = encodeURIComponent(whatsappGreeting)
   const { term, note } = delivery[rules.deliveryBasis]
+  /** A part with nothing in it is null, and the website leaves it out. */
+  const part = <T>(title: string, items: T[]) => (items.length ? { title, items } : null)
   return {
     business: {
       name, phone, email, yard, hours, mapUrl, heroPhoto,
@@ -198,5 +233,10 @@ export function publicSite() {
     copy: pages,
     labels,
     brand,
+    showcase: {
+      deployments: part(showcase.deploymentsTitle, showcase.deployments),
+      testimonials: part(showcase.testimonialsTitle, showcase.testimonials),
+      yard: part(showcase.yardTitle, showcase.yard),
+    },
   }
 }

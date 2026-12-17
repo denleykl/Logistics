@@ -41,6 +41,7 @@ export function createApp() {
     try {
       await prisma.booking.findFirst({ include: withItems })
       await prisma.fleetItem.findFirst()
+      await prisma.bookingMessage.findFirst()
       res.json({ ok: true })
     } catch (error) {
       const { body } = describeError(error)

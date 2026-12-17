@@ -104,6 +104,19 @@ const taxDetails = {
 }
 export const acceptSchema = z.object(taxDetails)
 export const declineSchema = z.object({ reason: z.string({ error: 'Please tell us why, in a few words.' }).trim().min(3, 'Please tell us why, in a few words.').max(500, 'Keep this under 500 characters.') })
+/** Plain text only: no control or invisible direction characters, and no walls of empty lines. Pages and emails escape it when they show it. */
+export const cleanMessage = (value: string) =>
+  value
+    .normalize('NFC')
+    .replace(/\r\n?/g, '\n')
+    .replace(/\t/g, ' ')
+    .replace(/[\u0000-\u0009\u000B-\u001F\u007F-\u009F\u200B\u200E\u200F\u2028-\u202E\u2060-\u2069\uFEFF]/g, '')
+    .replace(/ +\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+
+/** From the client or from staff. Length is judged after cleaning, so invisible characters cannot pass as a message. */
+export const messageSchema = z.object({ body: z.string({ error: 'Write a message first.' }).max(10_000, 'Keep this under 2,000 characters.').transform(cleanMessage).pipe(z.string().min(1, 'Write a message first.').max(2000, 'Keep this under 2,000 characters.')) })
 export const recordAcceptanceSchema = z.object({
   ...taxDetails,
   via: z.enum(['PHONE', 'LPO'], { error: 'Choose how the client accepted.' }),

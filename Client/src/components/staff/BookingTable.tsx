@@ -96,7 +96,7 @@ export default function BookingTable({ groups, now, plain = false, onOpen, onSho
             return (
               <tr key={b.id} onClick={() => onOpen(b.id)} className="cursor-pointer hover:bg-paper">
                 <td><button type="button" className="link font-bold whitespace-nowrap">{b.referenceCode}</button></td>
-                <td><span className="font-semibold">{client.main}</span>{client.contact && <><br /><span className="text-muted">{client.contact}</span></>}</td>
+                <td><span className="font-semibold">{client.main}</span>{client.contact && <><br /><span className="text-muted">{client.contact}</span></>}{b.awaitingReply && <><br /><span className="font-semibold text-amber-text">New message</span></>}</td>
                 <td>{b.items[0].fleetItem.name}<br /><span className="plate mt-1 text-xs">{b.items[0].fleetItem.registrationOrAssetCode}</span>{b.items.length > 1 && <span className="ml-2 font-semibold whitespace-nowrap">+ {b.items.length - 1} more</span>}</td>
                 <td>{b.siteLocation}</td>
                 <td>

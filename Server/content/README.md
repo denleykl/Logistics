@@ -8,6 +8,7 @@ Everything a company changes to make this project its own is in this folder.
 | `rules.ts` | VAT, hire lengths, payment hold, reminders, the live agreement |
 | `copy.ts` | The text of the homepage and the fleet page, machine type and status names, the WhatsApp greeting |
 | `brand.ts` | Colours and logo mark, for the website, emails, PDFs and browser icon |
+| `showcase.ts` | Past jobs, client quotes, yard and inspection proof, extra machine details. Empty parts stay off the website |
 | `agreements/` | The Dry-Lease Agreement, one locked file per version |
 
 **After a change**, restart the server. `npm run dev` does it for you when you save one of

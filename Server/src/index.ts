@@ -7,7 +7,7 @@ import { flushNotifications } from './lib/notifications'
 import { prisma } from './lib/prisma'
 import { disagreements } from './lib/rule-check'
 import { describeError } from './middleware/errors'
-import { business, rules } from './settings'
+import { business, rules, showcase } from './settings'
 
 /** Nothing starts while the agreement files disagree with what clients have accepted. */
 async function checkAgreement() {
@@ -25,6 +25,8 @@ async function checkDatabase() {
   try {
     await prisma.booking.findFirst()
     const staff = await prisma.staffUser.count({ where: { isActive: true } })
+    const plates = new Set((await prisma.fleetItem.findMany({ select: { registrationOrAssetCode: true } })).map((u) => u.registrationOrAssetCode))
+    for (const plate of Object.keys(showcase.machines).filter((p) => !plates.has(p))) console.warn(`[showcase] content/showcase.ts describes ${plate}, but no machine in the fleet has that code.`)
     console.log(staff ? 'Database ready.' : 'Database ready, but there are no staff accounts. Run `npm run db:seed`.')
   } catch (error) {
     console.error(`\nDATABASE PROBLEM: ${describeError(error).body.error}\n`)

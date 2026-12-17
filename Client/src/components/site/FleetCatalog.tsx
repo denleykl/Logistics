@@ -100,6 +100,8 @@ export default function FleetCatalog({ items, terms, site }: { items: CatalogIte
                       </div>
                     ))}
                   </dl>
+                  {item.attachments && <p className="mt-3 text-[0.9375rem]"><span className="block text-sm text-muted">Attachments</span><span className="font-medium">{item.attachments}</span></p>}
+                  {item.specSheet && <p className="mt-3 text-[0.9375rem]"><a href={item.specSheet} target="_blank" rel="noopener" className="link font-semibold">Spec sheet<span className="sr-only"> for {item.name}, {item.registrationOrAssetCode}</span></a></p>}
                   <div className="mt-auto pt-5">
                     {available ? (
                       <div className="grid grid-cols-[1fr_auto] gap-2">

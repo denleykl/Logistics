@@ -6,6 +6,7 @@ import { Ledger, LedgerRow } from '@/components/ui/Ledger'
 import Notice from '@/components/ui/Notice'
 import { EarlierVersions, WhatChanged } from '@/components/ui/QuoteVersions'
 import StatusPill from '@/components/ui/StatusPill'
+import Thread from '@/components/ui/Thread'
 import { date, dateTime, days, kes, months } from '@/lib/format'
 import { staffSend } from '@/lib/request'
 import type { AuditEntry, BookingDetail } from '@/lib/types'
@@ -57,6 +58,8 @@ const MESSAGES: Record<string, string> = {
   UNIT_REPLACED: 'Replacement notice',
   MACHINE_RETURNED: 'Return notice',
   MACHINE_REMOVED: 'Change notice',
+  MESSAGE_TO_CLIENT: 'Your message to the client',
+  MESSAGE_TO_STAFF: 'Client’s message, to staff',
   COMPLETED: 'Off-hire notice',
   REJECTED: 'Rejection notice',
   CANCELLED: 'Cancellation notice',
@@ -136,6 +139,7 @@ export default function BookingDrawer({ id, onClose, onOpen, onChange }: Props) 
   const rows = <ul>{b.items.map((item) => <MachineRow key={item.id} booking={b} item={item} now={now} onOpen={onOpen} onDone={refresh} />)}</ul>
   const balance = (b.totalQuoteAmount ?? 0) - (b.amountPaid ?? 0)
   const version = b.revisions.at(-1)
+  const waiting = b.messages.findLast((m) => m.author !== 'SYSTEM')?.author === 'CLIENT'
   const failed = b.auditLogs.filter((entry) => describe(entry).failed).length
 
   return (
@@ -156,6 +160,24 @@ export default function BookingDrawer({ id, onClose, onOpen, onChange }: Props) 
         )}
 
         <div key={`note-${b.staffNotes ?? ''}`}><NotesForm booking={b} onDone={refresh} /></div>
+
+        <section className="border-t border-line pt-5">
+          <h3 className="title mb-3 text-lg">Messages with the client{waiting && <span className="ml-2 text-[0.9375rem] font-semibold text-amber-text">waiting for an answer</span>}</h3>
+          <Thread
+            entries={b.messages}
+            nameOf={(m) => (m.author === 'CLIENT' ? b.clientName : `${(m as (typeof b.messages)[number]).staffUser?.name ?? 'Staff'} (us)`)}
+            empty="Nothing here yet. From now on, quotes, payments and other steps are added here by themselves."
+            label="Write to the client"
+            shown={3}
+            folded={!waiting}
+            hint="The client reads this on their booking page and by email. For something only staff should see, add a staff note instead."
+            onSend={async (body) => {
+              await staffSend(`bookings/${b.id}/messages`, 'POST', { body })
+              // Not refresh(): a quote being revised above must not close.
+              await Promise.all([load(), onChange()])
+            }}
+          />
+        </section>
 
         {b.totalQuoteAmount !== null && (
           <section className="border-t border-line pt-5">

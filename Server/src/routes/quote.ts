@@ -5,7 +5,8 @@ import { nextPayment, paidThrough } from '../lib/billing'
 import { acceptQuote, declineQuote, isLate, loadBooking, LOCKING_ITEM_STATUSES, PAYABLE_STATUSES, withItems } from '../lib/booking-state-machine'
 import { deliveryLabel, deliveryOf, quotedLabel } from '../lib/delivery'
 import { conflict, HttpError, notFound } from '../lib/errors'
-import { inBackground, notifyClient, notifyStaff } from '../lib/notifications'
+import { messagesOf, postMessage, publicMessages } from '../lib/messages'
+import { inBackground, notifyClient, notifyPosted, notifyStaff } from '../lib/notifications'
 import { isKenyan, normalizeAnyPhone } from '../lib/phone'
 import { paymentInstructions } from '../lib/payment-instructions'
 import { adjustments, calculateQuote, liveItems, upfrontDue } from '../lib/pricing'
@@ -13,8 +14,8 @@ import { prisma } from '../lib/prisma'
 import { currentRevision, isAccepted, publicRevisions } from '../lib/quote-revisions'
 import { nextReferenceCode } from '../lib/reference'
 import { isValidTrackingKey, trackingKey } from '../lib/tracking'
-import { acceptSchema, declineSchema, quoteRequestSchema } from '../lib/validation'
-import { rules } from '../settings'
+import { acceptSchema, declineSchema, messageSchema, quoteRequestSchema } from '../lib/validation'
+import { rules, showcase } from '../settings'
 
 const router = Router()
 
@@ -24,7 +25,21 @@ const limiter = (limit: number, minutes: number, error: string, skipFailedReques
 // The catalog itself has no limit.
 const submitLimiter = limiter(10, 60, 'Too many requests from this connection. Try again in an hour, or call us.', true)
 const decisionLimiter = limiter(20, 15, 'Too many tries. Wait a few minutes, or call us.')
+const messageLimiter = limiter(15, 15, 'You have sent many messages in a short time. Please wait a few minutes, or call us.')
 const lookupLimiter = limiter(60, 15, 'Too many lookups. Try again in a few minutes.')
+
+/** What content/showcase.ts adds to a machine: its own photo, two lines that replace the same ones from /staff, and two that are only there. */
+function withShowcase<T extends { registrationOrAssetCode: string; imageUrl: string | null; specs: unknown }>(item: T) {
+  const extra = showcase.machines[item.registrationOrAssetCode]
+  const specs = Object.entries(item.specs as Record<string, string>)
+  for (const [label, value] of [['Year', extra?.year?.toString()], ['Operating weight', extra?.operatingWeight]] as const) {
+    if (!value) continue
+    const line = specs.find(([known]) => known.toLowerCase() === label.toLowerCase())
+    if (line) line[1] = value
+    else specs.push([label, value])
+  }
+  return { ...item, specs: Object.fromEntries(specs), imageUrl: extra?.photo || item.imageUrl, attachments: extra?.attachments || null, specSheet: extra?.specSheet || null }
+}
 
 /** Public catalog. Blacklisted units are never returned, not even as unavailable. */
 router.get('/fleet', async (_req, res) => {
@@ -37,7 +52,7 @@ router.get('/fleet', async (_req, res) => {
     },
     orderBy: [{ category: 'asc' }, { monthlyRateKes: 'asc' }],
   })
-  res.set('Cache-Control', 'no-store').json(items.map(({ bookingItems, ...item }) => ({ ...item, deliveryLabel: deliveryLabel(rules.deliveryBasis, item.category), availability: bookingItems.length ? 'LEASED' : 'AVAILABLE' })))
+  res.set('Cache-Control', 'no-store').json(items.map(({ bookingItems, ...item }) => ({ ...withShowcase(item), deliveryLabel: deliveryLabel(rules.deliveryBasis, item.category), availability: bookingItems.length ? 'LEASED' : 'AVAILABLE' })))
 })
 
 router.get('/terms', async (_req, res) => {
@@ -144,6 +159,7 @@ router.get('/:referenceCode', lookupLimiter, async (req, res) => {
     closureReason: b.closureReason,
     declinedByClient: b.declinedByClientAt !== null,
     revisions: publicRevisions(b),
+    messages: publicMessages(await messagesOf(b.id)),
     /** Machines were swapped or removed after the newest quote. A new one is on its way. */
     quoteOutdated: b.quoteOutdatedAt !== null,
     accepted: isAccepted(b),
@@ -167,7 +183,7 @@ router.get('/:referenceCode', lookupLimiter, async (req, res) => {
 async function ownBooking(req: Request) {
   const referenceCode = normalizeReference(String(req.params.referenceCode))
   const b = isValidTrackingKey(referenceCode, req.get('x-tracking-key')) ? await prisma.booking.findUnique({ where: { referenceCode }, select: { id: true } }) : null
-  if (!b) throw new HttpError(403, 'Open this booking from the link in our email or SMS to answer the quote.', 'PRIVATE_LINK_NEEDED')
+  if (!b) throw new HttpError(403, 'Open this booking from the link in our email or SMS to reply to us.', 'PRIVATE_LINK_NEEDED')
   return b.id
 }
 
@@ -185,6 +201,14 @@ router.post('/:referenceCode/decline', decisionLimiter, async (req, res) => {
   inBackground(notifyClient('QUOTE_DECLINED', booking))
   inBackground(notifyStaff('QUOTE_DECLINED', booking))
   res.json({ status: booking.status })
+})
+
+router.post('/:referenceCode/messages', messageLimiter, async (req, res) => {
+  const id = await ownBooking(req)
+  const { body } = messageSchema.parse(req.body ?? {})
+  await postMessage(id, body, null)
+  inBackground(prisma.booking.findUniqueOrThrow({ where: { id }, include: withItems }).then((b) => notifyPosted('STAFF', b, body)))
+  res.status(201).json({ ok: true })
 })
 
 /** Exchanges a reference plus the phone or email on the booking for the private key. */

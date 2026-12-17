@@ -27,6 +27,9 @@ export interface CatalogItem {
   /** What the delivery price covers: "One-way low-bed delivery". */
   deliveryLabel: string
   imageUrl: string | null
+  /** From Server/content/showcase.ts, if it has them: what comes with the machine, and its data sheet. */
+  attachments?: string | null
+  specSheet?: string | null
   availability: 'AVAILABLE' | 'LEASED'
 }
 
@@ -60,6 +63,17 @@ interface QuoteVersion {
 }
 export interface PublicRevision extends QuoteVersion {
   accepted: { at: string; online: boolean; endedAt: string | null } | null
+}
+
+/** One line of the conversation on a booking. The client can read all of it. */
+export interface ThreadEntry {
+  id: string
+  /** SYSTEM entries are steps the booking went through. */
+  author: 'CLIENT' | 'STAFF' | 'SYSTEM'
+  body: string
+  createdAt: string
+  /** The quote version it is about, if any. */
+  revision: number | null
 }
 
 interface TrackedBase {
@@ -127,6 +141,8 @@ export interface FullBooking extends TrackedBase {
   declinedByClient: boolean
   /** Every quote sent, oldest first. */
   revisions: PublicRevision[]
+  /** Oldest first. */
+  messages: ThreadEntry[]
   /** Machines were swapped or removed after the newest quote, and the next one is not out yet. */
   quoteOutdated: boolean
   /** The client has said yes to the newest quote, and it still stands. */
@@ -185,6 +201,15 @@ interface Brand {
   colours: Record<'accent' | 'accentPress' | 'accentText' | 'accentInk' | 'accentWash' | 'ink' | 'charcoal' | 'muted' | 'faint' | 'line' | 'fog' | 'paper' | 'good' | 'goodWash' | 'bad' | 'badWash', string>
   mark: { size: number; path: string }
 }
+export interface ShowcasePart<T> {
+  title: string
+  items: T[]
+}
+/** Photos and documents are '' when there is none. */
+export interface Deployment { title: string; place: string; period: string; machine: string; photo: string }
+export interface Testimonial { quote: string; name: string; role: string; company: string }
+export interface YardProof { title: string; text: string; photo: string; document: string }
+
 export interface Site {
   business: Business
   rules: { minHireMonths: number; maxHireMonths: number }
@@ -193,6 +218,8 @@ export interface Site {
   copy: Copy
   labels: { machineTypes: Record<FleetCategory, string>; statuses: Record<BookingStatus, string>; progress: string[] }
   brand: Brand
+  /** Each part is null until there is something in it. Missing altogether from an older API. */
+  showcase?: { deployments: ShowcasePart<Deployment> | null; testimonials: ShowcasePart<Testimonial> | null; yard: ShowcasePart<YardProof> | null }
 }
 
 // --- Staff ------------------------------------------------------------------
@@ -255,6 +282,8 @@ export interface BookingRow {
   createdAt: string
   /** Still QUOTED, and the client has said yes to the newest version. */
   quoteAccepted: boolean
+  /** The client wrote last. */
+  awaitingReply: boolean
   items: (BookingItemBase & { fleetItem: Pick<FleetItem, 'id' | 'name' | 'registrationOrAssetCode' | 'category'>; breakdowns: Pick<BreakdownLog, 'reportedAt' | 'lessorFault'>[] })[]
 }
 export interface BookingList {
@@ -313,6 +342,8 @@ export interface BookingDetail extends Omit<BookingRow, 'items'> {
   kraPin: string | null
   taxReference: string | null
   revisions: StaffRevision[]
+  /** Staff see who wrote. */
+  messages: (ThreadEntry & { staffUser: { name: string } | null })[]
   declinedByClientAt: string | null
   clientEmail: string
   clientPhone: string | null

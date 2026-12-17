@@ -174,6 +174,19 @@ test('every quoted booking gets a version 1 with the figures it has, and nothing
   }
 })
 
+test('the conversation starts empty, and adding it changes no booking', async () => {
+  const all = () => Promise.all(['Booking', 'BookingItem', 'QuoteRevision'].map((table) => query(`SELECT * FROM "${table}" ORDER BY id`)))
+  const before = await all()
+  assert.equal(before[0].length, 6)
+  await migrate(9, 10)
+  assert.deepEqual(await all(), before)
+  assert.deepEqual(await query('SELECT * FROM "BookingMessage"'), [])
+  const add = (author: string, body: string, staff: string | null = null) => query(`INSERT INTO "BookingMessage" (id, "bookingId", author, body, "staffUserId") VALUES (gen_random_uuid()::text, 'b1', $1::"MessageAuthor", $2, $3)`, [author, body, staff])
+  await assert.rejects(add('CLIENT', '  '), /body_not_blank/)
+  await assert.rejects(add('CLIENT', 'x', 'someone'), /staff_wrote_it/)
+  await assert.rejects(query(`DELETE FROM "Booking" WHERE id = 'b1'`))
+})
+
 test('a new database gets no legacy schema', async () => {
   await resetDatabase()
   await migrate()

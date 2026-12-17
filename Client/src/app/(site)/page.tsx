@@ -4,6 +4,7 @@ import CallbackForm from '@/components/site/CallbackForm'
 import ContactButtons from '@/components/site/ContactButtons'
 import Lineup from '@/components/site/Lineup'
 import SectionLink from '@/components/site/SectionLink'
+import { Deployments, Testimonials, Yard } from '@/components/site/Showcase'
 import { readSite } from '@/lib/site'
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -19,7 +20,7 @@ const heading = 'display text-3xl sm:text-4xl'
 export default async function Home() {
   const site = await readSite()
   if (!site) return null
-  const { business, labels, copy: { home: text } } = site
+  const { business, labels, showcase, copy: { home: text } } = site
   return (
     <>
       <section className="bg-amber pb-8">
@@ -88,6 +89,10 @@ export default async function Home() {
           <p className="mt-8 text-muted">{text.shortestHire} <Link href="/terms" className="link font-semibold text-ink">Read the full terms</Link></p>
         </div>
       </section>
+
+      <Yard part={showcase?.yard} className={section} />
+      <Deployments part={showcase?.deployments} className={section} />
+      <Testimonials part={showcase?.testimonials} className={section} />
 
       <section id="callback">
         <div className={`${section} grid items-start gap-x-16 gap-y-10 lg:grid-cols-[1fr_30rem]`}>

@@ -592,6 +592,30 @@ export const inquiryMessage = (inquiry: Pick<Inquiry, 'name' | 'phone' | 'messag
 /** Someone is waiting by the phone, so this one also goes by SMS. */
 export const notifyInquiry = (inquiry: Inquiry) => alertStaff('NEW_INQUIRY', { inquiryId: inquiry.id, label: `the callback for ${inquiry.name}` }, inquiryMessage(inquiry), true)
 
+/** Tells one side that the other has written on the booking. Email only. The page is where the answer goes, so both have the whole conversation. */
+export function postedMessage(to: 'CLIENT' | 'STAFF', b: BookingWithItems, body: string): Message {
+  const said = body.split(/\n+/)
+  if (to === 'CLIENT') {
+    return {
+      subject: `${b.referenceCode}: a message from ${business.name}`,
+      heading: 'You have a message from us',
+      intro: [`Hello ${b.clientName}, our team wrote to you about ${b.referenceCode}:`, ...said],
+      outro: ['Please answer on your booking page, so that everything about this hire stays in one place.', contactLine()],
+      action: { label: 'Read and answer', url: `${trackingUrl(b.referenceCode)}#messages` },
+    }
+  }
+  return {
+    subject: `${b.referenceCode}: a message from ${b.companyName}`,
+    heading: 'A client wrote to you',
+    intro: [`${b.clientName}, ${b.companyName}, wrote on ${b.referenceCode}:`, ...said],
+    action: { label: 'Open and answer', url: `${config.publicSiteUrl}/staff?booking=${b.id}` },
+  }
+}
+export const notifyPosted = (to: 'CLIENT' | 'STAFF', b: BookingWithItems, body: string) => {
+  const about = { bookingId: b.id, label: b.referenceCode }
+  return to === 'CLIENT' ? deliver('MESSAGE_TO_CLIENT', about, postedMessage(to, b, body), b.clientEmail, null) : alertStaff('MESSAGE_TO_STAFF', about, postedMessage(to, b, body), false)
+}
+
 const pending = new Set<Promise<unknown>>()
 
 /**

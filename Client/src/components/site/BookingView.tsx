@@ -8,6 +8,7 @@ import StatusPill from '@/components/ui/StatusPill'
 import { capitalise, clientNames, date, dateTime, kes, meter, months, percent } from '@/lib/format'
 import type { Business, FullBooking, LimitedBooking, NextPayment, PaymentInstructions, PublicRevision, TrackedBooking, TrackedMachine } from '@/lib/types'
 import BookingDocument, { documentName } from './BookingDocument'
+import BookingMessages from './BookingMessages'
 import BookingProgress from './BookingProgress'
 import { breakdownText } from './breakdownText'
 import PrintButton from './PrintButton'
@@ -221,6 +222,8 @@ function Full({ booking: b, business, trackingKey }: { booking: FullBooking; bus
       </div>
 
       {b.paymentInstructions && b.quote && !b.quoteOutdated && balance > 0 && <HowToPay pay={b.paymentInstructions} delivery={b.delivery.term} due={b.nextPayment ? 0 : Math.max(0, b.quote.upfrontDue - b.amountPaid)} next={b.nextPayment} reserved={b.status !== 'QUOTED'} several={several} />}
+
+      <BookingMessages referenceCode={b.referenceCode} trackingKey={trackingKey} messages={b.messages} business={business} />
 
       <details className="group bg-white p-5 sm:p-7" open={b.status === 'QUOTED'}>
         <summary className="title text-xl">Dry-Lease Agreement</summary>

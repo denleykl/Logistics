@@ -77,6 +77,28 @@ test('mistakes in copy.ts and brand.ts are named', async () => {
   assert.match(read((_, b) => (b.colours.accentText = '#ffe9b0')).warnings.join('\n'), /"accentText" text on "white" is hard to read: 1\.\d to 1/)
 })
 
+test('an empty showcase shows nothing, and each part appears by itself', async () => {
+  const { showcase } = await fixSettings()
+  assert.deepEqual(settings.publicSite().showcase, { deployments: null, testimonials: null, yard: null })
+  const part = settings.readShowcase({ ...showcase, deployments: [{ title: 'Trenching', place: 'Ruiru' }] })
+  assert.deepEqual(part.problems, [])
+  Object.assign(showcase, part.showcase)
+  assert.deepEqual(settings.publicSite().showcase, { deployments: { title: showcase.deploymentsTitle, items: [{ title: 'Trenching', place: 'Ruiru', period: '', machine: '', photo: '' }] }, testimonials: null, yard: null })
+  await fixSettings()
+})
+
+test('mistakes in showcase.ts are named, and only safe addresses are let through', async () => {
+  const { showcase } = await fixSettings()
+  const problems = (over: object) => settings.readShowcase({ ...showcase, ...over }).problems.join('\n')
+  const job = (photo: string) => ({ deployments: [{ title: 'T', place: 'P', photo }] })
+  for (const fine of ['', 'https://x.example/a%20b.jpg', '/showcase/jcb-ruiru.jpg', '/showcase/2026/a.b.webp']) assert.equal(problems(job(fine)), '', fine)
+  for (const bad of ['http://x.example/a.jpg', 'javascript:alert(1)', '/showcase/../secret.jpg', '/showcase/my photo.jpg', 'showcase/a.jpg', '/other/a.jpg', '/showcase/a.pdf']) assert.match(problems(job(bad)), /showcase\.ts, deployments\.0\.photo: Use '\/showcase\/name\.jpg'/, bad)
+  assert.match(problems({ testimonials: [{ name: 'A' }] }), /testimonials\.0\.quote/)
+  assert.match(problems({ yard: [{ title: 'T', text: 'x', photos: '' }] }), /yard\.0: there is no setting called photos/)
+  assert.match(problems({ machines: { 'KDA 1A': { year: 21 } } }), /machines\.KDA 1A\.year/)
+  assert.deepEqual(Object.keys(settings.readShowcase({ ...showcase, machines: { ' kda  1a': {} } }).showcase.machines), ['KDA 1A'])
+})
+
 test('emails take every colour from brand.ts', async () => {
   const { renderHtml } = await import('../src/lib/notifications')
   const { brand } = settings

@@ -35,6 +35,10 @@ export function describeError(error: unknown): DescribedError {
       return { status: 503, body: { error: 'The database is missing a table or column this version needs. Run `npm run db:doctor` in Server/.', code: 'SCHEMA_OUT_OF_DATE' }, log: true }
     }
   }
+  // The files are newer than the database code that Prisma generates from schema.prisma. `npm run dev` makes it again when it starts.
+  if (error instanceof Prisma.PrismaClientValidationError && /Unknown (field|argument)/.test(error.message)) {
+    return { status: 503, body: { error: 'The server is still using database code from before the last update. Stop it, then start it again with `npm run dev` in Server/.', code: 'RESTART_NEEDED' }, log: true }
+  }
   const code = networkCode(error)
   if (code === 'DB_SLOW') {
     return { status: 503, body: { error: 'The database did not answer in time. It may be locked by an update that is still running. Try again in a minute.', code: 'DATABASE_SLOW' }, log: true }

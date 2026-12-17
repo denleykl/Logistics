@@ -111,12 +111,14 @@ function assertCan(booking: Booking, to: BookingStatus, hint?: string) {
 /**
  * Writes the booking and its audit entry together. `to` may be the current status, for events that do
  * not change it. Every action ends here, so this is also where paid-through dates are brought up to date.
+ *
+ * `metadata` is for staff. `tell` goes into the conversation that the client reads, so it must hold nothing internal.
  */
 async function record(
   tx: Tx,
   booking: BookingWithItems,
   to: BookingStatus,
-  input: { action: string; staffUserId: string | null; item?: ItemWithUnit; data?: Prisma.BookingUncheckedUpdateInput; metadata?: Prisma.InputJsonObject },
+  input: { action: string; staffUserId: string | null; item?: ItemWithUnit; data?: Prisma.BookingUncheckedUpdateInput; metadata?: Prisma.InputJsonObject; tell?: string; revisionId?: string },
 ): Promise<BookingWithItems> {
   if (to !== booking.status) assertCan(booking, to)
   await tx.auditLog.create({
@@ -131,6 +133,7 @@ async function record(
     },
   })
   await tx.booking.update({ where: { id: booking.id }, data: { ...input.data, status: to } })
+  if (input.tell) await tx.bookingMessage.create({ data: { bookingId: booking.id, author: 'SYSTEM', body: input.tell, revisionId: input.revisionId } })
   const updated = (await loadBooking(tx, booking.id))!
   await updatePaidThrough(tx, updated)
   return updated
@@ -224,10 +227,16 @@ export function sendQuote(
     const changes = previous ? whatChanged(previous.snapshot as unknown as Snapshot, snapshot) : []
     const acceptanceEnded = await endAcceptance(tx, booking, now)
     const revision = (previous?.number ?? 0) + 1
-    await tx.quoteRevision.create({ data: { bookingId, number: revision, snapshot: snapshot as unknown as Prisma.InputJsonObject, changes, note: input.note, sentAt: now, sentById: staffUserId } })
+    const { id: revisionId } = await tx.quoteRevision.create({ data: { bookingId, number: revision, snapshot: snapshot as unknown as Prisma.InputJsonObject, changes, note: input.note, sentAt: now, sentById: staffUserId } })
     return record(tx, booking, 'QUOTED', {
       action: booking.status === 'QUOTED' ? 'QUOTE_REVISED' : 'QUOTE_SENT',
       staffUserId,
+      revisionId,
+      tell: [
+        `Version ${revision} of the quote was sent${previous ? `. It replaces version ${previous.number}` : ''}. Total: ${formatKes(quote.total)}${vatRate === null ? '' : ', with VAT'}.`,
+        ...(input.note ? [`From our team: ${input.note}`] : []),
+        ...(changes.length ? [`What changed:\n${changes.map((c) => `• ${c}`).join('\n')}`] : []),
+      ].join('\n\n'),
       data: { vatEnabled: input.applyVat, vatRate, deliveryBasis, breakdownCreditDivisor, vatAmount: quote.vatAmount, totalQuoteAmount: quote.total, quotedAt: now, quoteOutdatedAt: null },
       metadata: {
         revision, changes, ...(input.note ? { note: input.note } : {}), ...(acceptanceEnded ? { acceptanceEnded } : {}),
@@ -253,6 +262,8 @@ async function outdate(tx: Tx, booking: BookingWithItems): Promise<{ data: Prism
   const now = new Date()
   return { data: { quoteOutdatedAt: now }, metadata: (await endAcceptance(tx, booking, now)) ? { acceptanceEnded: true } : {} }
 }
+
+const newQuoteFollows = ({ status }: Booking) => (status === 'QUOTED' ? ' A new version of the quote will follow.' : '')
 
 export interface TaxDetails {
   clientType: ClientType
@@ -285,6 +296,8 @@ export function acceptQuote(bookingId: string, input: TaxDetails & { revision: n
     return record(tx, booking, 'QUOTED', {
       action: 'QUOTE_ACCEPTED',
       staffUserId: input.staffUserId,
+      revisionId: current.id,
+      tell: `Version ${current.number} of the quote was accepted ${{ ONLINE: 'online', PHONE: 'by phone', LPO: 'with an LPO' }[input.via]}.`,
       data: { clientType: input.clientType, ...(input.kraPin ? { kraPin: input.kraPin } : {}), taxReference: input.taxReference ?? null },
       metadata: { revision: current.number, via: input.via, clientType: input.clientType, total: booking.totalQuoteAmount, ...(input.note ? { note: input.note } : {}) },
     })
@@ -295,9 +308,9 @@ export function acceptQuote(bookingId: string, input: TaxDetails & { revision: n
 export function declineQuote(bookingId: string, reason: string) {
   return prisma.$transaction(async (tx) => {
     const booking = await lockBooking(tx, bookingId)
-    const { number } = openQuote(booking)
+    const { id: revisionId, number } = openQuote(booking)
     await tx.bookingItem.updateMany({ where: { id: { in: liveItems(booking).map((i) => i.id) } }, data: { itemStatus: 'CANCELLED' } })
-    return record(tx, booking, 'CANCELLED', { action: 'QUOTE_DECLINED', staffUserId: null, data: { closureReason: reason, declinedByClientAt: new Date() }, metadata: { revision: number, reason } })
+    return record(tx, booking, 'CANCELLED', { action: 'QUOTE_DECLINED', staffUserId: null, data: { closureReason: reason, declinedByClientAt: new Date() }, metadata: { revision: number, reason }, revisionId, tell: `Version ${number} of the quote was declined by the client. Their reason: ${reason}` })
   })
 }
 
@@ -327,6 +340,7 @@ export function swapMachine(bookingId: string, itemId: string, staffUserId: stri
       action: 'MACHINE_SWAPPED',
       staffUserId,
       item,
+      tell: `${unitLabel(unit)} takes the place of ${unitLabel(item.fleetItem)}.${newQuoteFollows(booking)}`,
       data,
       metadata: { ...metadata, replacement: unitLabel(unit), ...(quoted ? { keptPrice: item.monthlyRateSnapshot } : {}) },
     })
@@ -368,6 +382,8 @@ export function removeMachine(bookingId: string, itemId: string, staffUserId: st
       action: 'MACHINE_REMOVED',
       staffUserId,
       item,
+      // Before it was reserved, a reason is optional and the form does not say that the client reads it.
+      tell: `${unitLabel(item.fleetItem)} was taken off this booking.${released ? ` Reason: ${input.reason}` : ''}${newQuoteFollows(booking)}`,
       data,
       metadata: { ...metadata, ...(input.reason ? { reason: input.reason } : {}), released, ...(data.totalQuoteAmount ? { total: data.totalQuoteAmount as number } : {}) },
     })
@@ -431,6 +447,7 @@ export async function verifyPayment(
       const updated = await record(tx, booking, covered ? 'PAID' : booking.status, {
         action: 'PAYMENT_VERIFIED',
         staffUserId,
+        tell: `We received ${formatKes(input.amountKes)}, receipt ${input.reference}.${covered ? ' The first payment is complete.' : ''}`,
         data: { amountPaid, ...(covered ? { paymentReference: input.reference, paidAt: new Date() } : {}) },
         metadata: { method: input.method, reference: input.reference, amountKes: input.amountKes, amountPaid, upfrontDue: due },
       })
@@ -470,6 +487,7 @@ export function handOver(bookingId: string, itemId: string, staffUserId: string,
       action: 'MACHINE_DELIVERED',
       staffUserId,
       item,
+      tell: `${unitLabel(item.fleetItem)} was handed over. Its lease runs until ${formatDate(endDate)}.`,
       metadata: { startMeterReading: input.startMeterReading, condition: input.condition, checklistSigned: true, endDate: endDate.toISOString() },
     })
   })
@@ -536,6 +554,7 @@ export function extendLease(bookingId: string, itemId: string, staffUserId: stri
       action: 'LEASE_EXTENDED',
       staffUserId,
       item,
+      tell: `The lease on ${unitLabel(item.fleetItem)} was extended by ${input.months} ${input.months === 1 ? 'month' : 'months'}, to ${formatDate(change.endDate)}. New total: ${formatKes(total.totalQuoteAmount)}.`,
       data: total,
       metadata: { months: input.months, previousEndDate: input.endDate.toISOString(), endDate: change.endDate.toISOString(), previousTotal: booking.totalQuoteAmount, total: total.totalQuoteAmount },
     })
@@ -557,7 +576,7 @@ function momentOn(field: string, day: Date, earliest: Date, message: string) {
 }
 
 /** Opens a breakdown on a machine that is on site. While it is our fault, its due dates are on hold. */
-export function reportBreakdown(bookingId: string, itemId: string, staffUserId: string, input: { reportedOn: Date; category: BreakdownCategory; lessorFault: boolean; notes: string }) {
+export function reportBreakdown(bookingId: string, itemId: string, staffUserId: string, input: { reportedOn: Date; category: BreakdownCategory; lessorFault: boolean; notes: string; tellClient: boolean }) {
   return prisma.$transaction(async (tx) => {
     const booking = await lockBooking(tx, bookingId)
     const item = onSiteItem(booking, itemId, 'reported as broken down')
@@ -572,6 +591,8 @@ export function reportBreakdown(bookingId: string, itemId: string, staffUserId: 
       action: 'BREAKDOWN_REPORTED',
       staffUserId,
       item,
+      // The notes are for staff.
+      tell: !input.tellClient ? undefined : category === 'ROUTINE_SERVICE' ? `${unitLabel(item.fleetItem)} was stopped for its service.` : `A breakdown was logged on ${unitLabel(item.fleetItem)}. Please keep it switched off until we say it is safe.`,
       metadata: { breakdownId: log.id, category, lessorFault, notes, reportedAt: reportedAt.toISOString() },
     })
   })
@@ -624,6 +645,12 @@ export function resolveBreakdown(bookingId: string, itemId: string, staffUserId:
       action: unit ? 'UNIT_REPLACED' : 'BREAKDOWN_RESOLVED',
       staffUserId,
       item,
+      tell: [
+        unit ? `${unitLabel(unit)} has replaced ${unitLabel(item.fleetItem)} on site.` : `${unitLabel(item.fleetItem)} is ready to work again.`,
+        ...(daysAdded && change.endDate ? [`${daysAdded} ${daysAdded === 1 ? 'day was' : 'days were'} added free, so its lease now runs until ${formatDate(change.endDate)}.`] : []),
+        ...(creditKes ? [`${formatKes(creditKes)} was credited for ${downtimeDays} lost ${downtimeDays === 1 ? 'day' : 'days'}.`] : []),
+        ...(log.transportKes ? [`Transport for the replacement: ${formatKes(log.transportKes)}.`] : []),
+      ].join(' '),
       data: total ?? {},
       metadata: {
         breakdownId: log.id, lessorFault, downtimeDays, resolutionAction: log.resolutionAction, daysAdded, creditKes, transportKes: log.transportKes,
