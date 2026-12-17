@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { addMonths, nairobiDay, parseNairobiDay } from '../src/lib/dates'
+import { nextPayment, owedBy, paidThrough, type BillableBooking, type BillableItem } from '../src/lib/billing'
+import { addMonths, daysBetween, nairobiDay, parseNairobiDay } from '../src/lib/dates'
 import { normalizeKenyanPhone } from '../src/lib/phone'
 import { calculateQuote, upfrontDue } from '../src/lib/pricing'
 import { poolConfig } from '../src/lib/prisma-config'
@@ -25,6 +26,50 @@ test("Kamau's quote adds up, and so does one for several machines", () => {
   assert.equal(calculateQuote(fleet, true).total, Math.round((2_160_000 + 620_000 + 3_720_000 + 90_000) * 1.16))
   assert.equal(upfrontDue({ vatEnabled: false, items: fleet }), 720_000 + 620_000 + 620_000 + 90_000)
   assert.equal(upfrontDue({ vatEnabled: false, items: [...fleet, line(1_250_000, 1, 75_000, new Date())] }), 2_050_000, 'a removed machine costs nothing')
+})
+
+test('receipts cover the oldest month due, across machines that started on different days', () => {
+  const item = (id: string, start: string | null, over: Partial<BillableItem> = {}): BillableItem => ({
+    id, monthlyRateSnapshot: 300_000, durationMonths: 3, mobilizationFee: 10_000, removedAt: null, returnedAt: null, breakdowns: [],
+    activatedAt: start ? parseNairobiDay(start) : null, ...over,
+  })
+  const log = (over: object) => ({ creditKes: 0, transportKes: 0, daysAdded: 0, resolvedAt: parseNairobiDay('2027-01-12'), ...over })
+  const through = (b: BillableBooking) => b.items.map((i) => { const { months, date } = paidThrough(b, i); return `${i.id} ${months} ${date ? nairobiDay(date) : '-'}` })
+  const booking = (amountPaid: number, items: BillableItem[], vatEnabled = false): BillableBooking => ({ amountPaid, items, vatEnabled })
+  const early = item('a', '2027-01-05')
+  const later = item('b', '2027-01-20')
+
+  assert.deepEqual(through(booking(620_000, [early, later])), ['a 1 2027-02-05', 'b 1 2027-02-20'])
+  assert.deepEqual(through(booking(919_999, [early, later])), ['a 1 2027-02-05', 'b 1 2027-02-20'], 'a month counts only when it is covered in full')
+  assert.deepEqual(through(booking(920_000, [early, later])), ['a 2 2027-03-05', 'b 1 2027-02-20'])
+  assert.deepEqual(through(booking(1_220_000, [early, later])), ['a 2 2027-03-05', 'b 2 2027-03-20'])
+  assert.deepEqual(through(booking(920_000, [early, item('b', null)])), ['a 2 2027-03-05', 'b 1 -'], 'a machine still at the yard does not take the next payment')
+  assert.deepEqual(through(booking(920_000, [item('a', '2027-01-05', { returnedAt: parseNairobiDay('2027-01-30') }), later])), ['a 1 2027-02-05', 'b 2 2027-03-20'], 'nor does one that went back early')
+
+  // What is owed, and when.
+  const b = booking(700_000, [early, later])
+  assert.equal(owedBy(b, parseNairobiDay('2027-02-04')!), 0)
+  assert.equal(owedBy(b, parseNairobiDay('2027-02-05')!), 220_000, 'the 80,000 already in hand counts')
+  assert.equal(owedBy(b, parseNairobiDay('2027-02-20')!), 520_000)
+  assert.deepEqual([nextPayment(b, parseNairobiDay('2027-02-01')!)].map((n) => [n!.amountKes, nairobiDay(n!.dueDate), n!.late]), [[220_000, '2027-02-05', false]])
+  assert.deepEqual([nextPayment(b, parseNairobiDay('2027-02-21')!)].map((n) => [n!.amountKes, n!.late]), [[520_000, true]])
+
+  // Breakdowns: added days push later months back, a credit is spent on the next month, client transport is owed at once.
+  assert.deepEqual(through(booking(310_000, [item('a', '2027-01-05', { breakdowns: [log({ daysAdded: 4 })] })])), ['a 1 2027-02-09'])
+  assert.deepEqual(through(booking(590_000, [item('a', '2027-01-05', { breakdowns: [log({ creditKes: 20_000 })] })])), ['a 2 2027-03-05'])
+  assert.equal(owedBy(booking(310_000, [item('a', '2027-01-05', { breakdowns: [log({ transportKes: 25_000 })] })]), parseNairobiDay('2027-01-15')!), 25_000)
+
+  // With VAT, odd rates and rounding: the quoted total always pays for everything, and a shilling less does not.
+  const odd = [item('a', '2027-01-31', { monthlyRateSnapshot: 333_333, durationMonths: 7 }), item('b', '2027-01-31', { monthlyRateSnapshot: 210_003, durationMonths: 5, mobilizationFee: 777 })]
+  const { total } = calculateQuote(odd, true)
+  assert.deepEqual(through(booking(total, odd, true)), ['a 7 2027-08-31', 'b 5 2027-06-30'])
+  assert.equal(nextPayment(booking(total, odd, true), new Date()), null)
+  assert.equal(paidThrough(booking(total - 1, odd, true), odd[0]).months, 6)
+})
+
+test('lost days are calendar days in Nairobi', () => {
+  assert.equal(daysBetween(new Date('2027-01-04T20:00:00Z'), new Date('2027-01-05T05:00:00Z')), 1, 'Monday night to Tuesday morning')
+  assert.equal(daysBetween(new Date('2027-01-05T05:00:00Z'), new Date('2027-01-05T20:30:00Z')), 0)
 })
 
 test('lease months are calendar months in Nairobi', () => {

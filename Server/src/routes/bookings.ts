@@ -1,12 +1,19 @@
 import type { BookingStatus, Prisma } from '@prisma/client'
-import { Router } from 'express'
-import { approve, canTransition, close, handOver, holdersOf, isLate, removeMachine, sendQuote, swapMachine, takeBack, verifyPayment } from '../lib/booking-state-machine'
+import { Router, type Response } from 'express'
+import { nextPayment, paidThrough } from '../lib/billing'
+import {
+  approve, canTransition, close, extendLease, handOver, holdersOf, isLate, removeMachine, reportBreakdown, resolveBreakdown, sendQuote,
+  swapMachine, takeBack, verifyPayment, withItems, type Resolution,
+} from '../lib/booking-state-machine'
 import { notFound } from '../lib/errors'
 import { inBackground, notifyClient } from '../lib/notifications'
-import { liveItems, upfrontDue } from '../lib/pricing'
+import { adjustments, liveItems, upfrontDue } from '../lib/pricing'
 import { prisma } from '../lib/prisma'
 import { trackingKey } from '../lib/tracking'
-import { closeSchema, handoverSchema, listBookingsSchema, notesSchema, paymentSchema, removeSchema, returnSchema, sendQuoteSchema, swapSchema } from '../lib/validation'
+import {
+  breakdownSchema, closeSchema, extendSchema, handoverSchema, listBookingsSchema, notesSchema, paymentSchema, removeSchema, replaceSchema, resolveSchema,
+  returnSchema, sendQuoteSchema, swapSchema,
+} from '../lib/validation'
 import { requireAuth, requireRole, staffOf } from '../middleware/requireAuth'
 
 const router = Router()
@@ -38,7 +45,10 @@ router.get('/', async (req, res) => {
         items: {
           where: { removedAt: null },
           orderBy: [{ position: 'asc' }, { id: 'asc' }],
-          include: { fleetItem: { select: { id: true, name: true, registrationOrAssetCode: true, category: true } } },
+          include: {
+            fleetItem: { select: { id: true, name: true, registrationOrAssetCode: true, category: true } },
+            breakdowns: { where: { resolvedAt: null }, select: { reportedAt: true, lessorFault: true } },
+          },
         },
       },
       orderBy: { createdAt: 'desc' },
@@ -56,7 +66,7 @@ router.get('/:id', async (req, res) => {
   const booking = await prisma.booking.findUnique({
     where: { id: idOf(req) },
     include: {
-      items: { where: { removedAt: null }, orderBy: [{ position: 'asc' }, { id: 'asc' }], include: { fleetItem: true } },
+      items: { where: { removedAt: null }, ...withItems.items },
       payments: { orderBy: { createdAt: 'asc' }, include: { verifiedBy: { select: { name: true } } } },
       auditLogs: { orderBy: { createdAt: 'desc' }, include: { staffUser: { select: { name: true } } } },
     },
@@ -68,8 +78,10 @@ router.get('/:id', async (req, res) => {
   const targets: BookingStatus[] = ['QUOTED', 'APPROVED', 'PAID', 'ACTIVE', 'COMPLETED', 'REJECTED', 'CANCELLED']
   res.json({
     ...booking,
-    items: booking.items.map((i) => ({ ...i, overdue: isLate(i, now), lockedBy: (i.itemStatus === 'PENDING' && holders.get(i.fleetItemId)) || null })),
+    items: booking.items.map((i) => ({ ...i, overdue: isLate(i, now), paidMonths: paidThrough(booking, i).months, lockedBy: (i.itemStatus === 'PENDING' && holders.get(i.fleetItemId)) || null })),
     upfrontDue: upfrontDue(booking),
+    adjustments: adjustments(booking.items),
+    nextPayment: ['PAID', 'ACTIVE', 'OVERDUE'].includes(booking.status) ? nextPayment(booking, now) : null,
     // The client is still looking at the old list, until a revised quote goes out.
     changedSinceQuote: booking.status === 'QUOTED' && booking.auditLogs.some((a) => ['MACHINE_SWAPPED', 'MACHINE_REMOVED'].includes(a.action) && a.createdAt > booking.quotedAt!),
     trackingKey: trackingKey(booking.referenceCode),
@@ -124,6 +136,36 @@ router.post('/:id/items/:itemId/return', async (req, res) => {
   if (booking.status === 'COMPLETED') inBackground(notifyClient('COMPLETED', booking))
   else inBackground(notifyClient('MACHINE_RETURNED', booking, { items: liveItems(booking).filter((i) => i.id === itemId) }))
   res.json(booking)
+})
+
+router.post('/:id/items/:itemId/extend', async (req, res) => {
+  const itemId = itemIdOf(req)
+  const input = extendSchema.parse(req.body ?? {})
+  const booking = await extendLease(idOf(req), itemId, staffOf(res).id, input)
+  inBackground(notifyClient('LEASE_EXTENDED', booking, { items: booking.items.filter((i) => i.id === itemId), months: input.months }))
+  res.json(booking)
+})
+
+router.post('/:id/items/:itemId/breakdown', async (req, res) => {
+  const { notifyClient: tellClient, ...input } = breakdownSchema.parse(req.body ?? {})
+  const itemId = itemIdOf(req)
+  const booking = await reportBreakdown(idOf(req), itemId, staffOf(res).id, input)
+  if (tellClient) inBackground(notifyClient('BREAKDOWN_REPORTED', booking, { items: booking.items.filter((i) => i.id === itemId) }))
+  res.json(booking)
+})
+
+/** Both ways of closing a breakdown: repaired on site, or another unit took over. The client always hears what it means for them. */
+async function closeBreakdown(req: Params, res: Response, input: Resolution) {
+  const itemId = itemIdOf(req)
+  const { booking, breakdownId } = await resolveBreakdown(idOf(req), itemId, staffOf(res).id, input)
+  const items = booking.items.filter((i) => i.id === itemId)
+  inBackground(notifyClient(input.replacement ? 'UNIT_REPLACED' : 'BREAKDOWN_RESOLVED', booking, { items, breakdown: items[0].breakdowns.find((b) => b.id === breakdownId) }))
+  res.json(booking)
+}
+router.post('/:id/items/:itemId/breakdown/resolve', (req, res) => closeBreakdown(req, res, resolveSchema.parse(req.body ?? {})))
+router.post('/:id/items/:itemId/breakdown/replace', (req, res) => {
+  const { fuel, tyresOrTracks, hydraulics, notes, resolvedOn, lessorFault, compensation, checklistSigned: _signed, ...units } = replaceSchema.parse(req.body ?? {})
+  return closeBreakdown(req, res, { resolvedOn, lessorFault, compensation, replacement: { ...units, condition: { fuel, tyresOrTracks, hydraulics, notes } } })
 })
 
 for (const [path, status] of [['reject', 'REJECTED'], ['cancel', 'CANCELLED']] as const) {

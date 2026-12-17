@@ -1,26 +1,33 @@
-import type { BookingStatus, Prisma } from '@prisma/client'
+import type { BookingStatus } from '@prisma/client'
 import { config } from '../config'
-import { markOverdue, withItems, type ItemWithUnit } from './booking-state-machine'
-import { DAY_MS } from './dates'
+import { paidThrough } from './billing'
+import { backfillPaidThrough, isOnHold, markOverdue, withItems, type BookingWithItems, type ItemWithUnit } from './booking-state-machine'
+import { addDays } from './dates'
 import { notifyClient, notifyStaff } from './notifications'
 import { prisma } from './prisma'
 
 const REMINDER_DAYS = 7
 let running = false
 
-type SentFlag = 'expiryReminderSentAt' | 'overdueAlertSentAt'
+type SentFlag = 'expiryReminderSentAt' | 'overdueAlertSentAt' | 'paymentReminderSentAt' | 'paymentLateAlertSentAt'
+type DateField = 'endDate' | 'paidThroughDate'
 
-/** Machines on site that still need this message, in groups of one booking each. */
-async function unsent(flag: SentFlag, endDate: Prisma.DateTimeNullableFilter, status?: BookingStatus) {
+/**
+ * Machines on site that still need this message, in groups of one booking each. Machines stopped by a
+ * fault of ours are left out until it is resolved, because their dates are about to move.
+ */
+async function unsent(flag: SentFlag, field: DateField, window: { gt?: Date; lte: Date }, status?: BookingStatus) {
   const bookings = await prisma.booking.findMany({
-    where: { ...(status ? { status } : {}), items: { some: { itemStatus: 'ON_SITE', endDate, [flag]: null } } },
+    where: { ...(status ? { status } : {}), items: { some: { itemStatus: 'ON_SITE', [field]: window, [flag]: null } } },
     include: withItems,
   })
-  const [from, to] = [endDate.gt as Date | undefined, endDate.lte as Date]
-  return bookings.map((booking) => ({
-    booking,
-    items: booking.items.filter((i) => i.itemStatus === 'ON_SITE' && i[flag] === null && i.endDate && i.endDate <= to && (!from || i.endDate > from)),
-  }))
+  const wanted = (booking: BookingWithItems, item: ItemWithUnit) => {
+    const date = item[field]
+    return item.itemStatus === 'ON_SITE' && item[flag] === null && !isOnHold(item)
+      && date !== null && date <= window.lte && (!window.gt || date > window.gt)
+      && (field === 'endDate' || paidThrough(booking, item).months < item.durationMonths) // nothing left to pay otherwise
+  }
+  return bookings.map((booking) => ({ booking, items: booking.items.filter((i) => wanted(booking, i)) })).filter(({ items }) => items.length)
 }
 
 /**
@@ -37,8 +44,9 @@ async function sendOnce(flag: SentFlag, items: ItemWithUnit[], now: Date, delive
 }
 
 /**
- * One pass: send 7-day reminders, flag bookings with a late machine OVERDUE, alert staff. Counts are
- * messages, and machines on one booking that end together share a message.
+ * One pass: 7-day reminders for leases that end and for months that fall due, bookings with a late
+ * machine flagged OVERDUE, and staff alerts for both. Counts are messages, and machines on one booking
+ * that are due together share a message.
  *
  * Safe to run as often as you like, and on several servers at once.
  */
@@ -47,17 +55,28 @@ export async function runLeaseExpirySweep(): Promise<{ reminded: number; overdue
   running = true
   try {
     const now = new Date()
+    const soon = { gt: now, lte: addDays(now, REMINDER_DAYS) }
     const result = { reminded: 0, overdue: 0, alerted: 0 }
 
-    for (const { booking, items } of await unsent('expiryReminderSentAt', { gt: now, lte: new Date(now.getTime() + REMINDER_DAYS * DAY_MS) })) {
+    // Machines that were already on site when paid-through dates were introduced.
+    const untracked = await prisma.booking.findMany({ where: { items: { some: { itemStatus: 'ON_SITE', activatedAt: { not: null }, paidThroughDate: null } } }, select: { id: true } })
+    for (const { id } of untracked) await backfillPaidThrough(id)
+
+    for (const { booking, items } of await unsent('expiryReminderSentAt', 'endDate', soon)) {
       if (await sendOnce('expiryReminderSentAt', items, now, () => notifyClient('EXPIRY_REMINDER', booking, { items }))) result.reminded++
+    }
+    for (const { booking, items } of await unsent('paymentReminderSentAt', 'paidThroughDate', soon)) {
+      if (await sendOnce('paymentReminderSentAt', items, now, () => notifyClient('PAYMENT_REMINDER', booking, { items }))) result.reminded++
     }
 
     const expired = await prisma.booking.findMany({ where: { status: 'ACTIVE', items: { some: { itemStatus: 'ON_SITE', endDate: { lte: now } } } }, select: { id: true } })
     for (const { id } of expired) if (await markOverdue(id)) result.overdue++
 
-    for (const { booking, items } of await unsent('overdueAlertSentAt', { lte: now }, 'OVERDUE')) {
+    for (const { booking, items } of await unsent('overdueAlertSentAt', 'endDate', { lte: now }, 'OVERDUE')) {
       if (await sendOnce('overdueAlertSentAt', items, now, () => notifyStaff('LEASE_OVERDUE', booking, items))) result.alerted++
+    }
+    for (const { booking, items } of await unsent('paymentLateAlertSentAt', 'paidThroughDate', { lte: now })) {
+      if (await sendOnce('paymentLateAlertSentAt', items, now, () => notifyStaff('PAYMENT_LATE', booking, items))) result.alerted++
     }
     return result
   } finally {

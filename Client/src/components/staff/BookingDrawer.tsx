@@ -5,7 +5,7 @@ import Dialog from '@/components/ui/Dialog'
 import { Ledger, LedgerRow } from '@/components/ui/Ledger'
 import Notice from '@/components/ui/Notice'
 import StatusPill from '@/components/ui/StatusPill'
-import { date, dateTime, kes } from '@/lib/format'
+import { date, dateTime, days, kes, months } from '@/lib/format'
 import { staffSend } from '@/lib/request'
 import type { AuditEntry, BookingDetail } from '@/lib/types'
 import { ApproveForm, CloseForm, FieldWork, NotesForm, PaymentForm, QuoteForm } from './BookingForms'
@@ -21,6 +21,10 @@ const ACTIONS: Record<string, string> = {
   MACHINE_REMOVED: 'Machine taken off the booking',
   MACHINE_DELIVERED: 'Handed over',
   MACHINE_RETURNED: 'Returned',
+  LEASE_EXTENDED: 'Lease extended',
+  BREAKDOWN_REPORTED: 'Breakdown logged',
+  BREAKDOWN_RESOLVED: 'Breakdown closed',
+  UNIT_REPLACED: 'Replaced during the lease',
   PAYMENT_VERIFIED: 'Payment verified',
   LEASE_ACTIVATED: 'Handover recorded, lease started',
   LEASE_COMPLETED: 'Lease completed',
@@ -40,6 +44,12 @@ const MESSAGES: Record<string, string> = {
   ACTIVE: 'Lease-start notice',
   EXPIRY_REMINDER: '7-day reminder',
   LEASE_OVERDUE: 'Overdue alert to staff',
+  PAYMENT_REMINDER: '7-day payment reminder',
+  PAYMENT_LATE: 'Late payment alert to staff',
+  LEASE_EXTENDED: 'Extension notice',
+  BREAKDOWN_REPORTED: 'Breakdown notice',
+  BREAKDOWN_RESOLVED: 'Back-to-work notice',
+  UNIT_REPLACED: 'Replacement notice',
   MACHINE_RETURNED: 'Return notice',
   MACHINE_REMOVED: 'Change notice',
   COMPLETED: 'Off-hire notice',
@@ -55,8 +65,13 @@ function describe(entry: AuditEntry): { text: string; failed?: boolean } {
     if (entry.action === 'NOTIFICATION_FAILED') return { text: `${what} to ${m.to} failed: ${m.error}`, failed: true }
     return { text: `${what} ${entry.action === 'NOTIFICATION_LOGGED' ? 'was written to the server log only (no provider set up)' : `sent to ${m.to}`}` }
   }
-  const what = [m.unit, ...(Array.isArray(m.units) ? m.units : [])].filter(Boolean).join(', ') + (m.replacement ? ` for ${m.replacement}` : '')
-  const detail = [entry.action === 'PAYMENT_VERIFIED' ? `${kes(Number(m.amountKes))}, ${m.reference}` : what, m.reason].filter(Boolean).map((d) => `: ${d}`).join('')
+  const what = [m.unit, ...(Array.isArray(m.units) ? m.units : [])].filter(Boolean).join(', ') + (m.replacement ? ` ${entry.action === 'UNIT_REPLACED' ? 'with' : 'for'} ${m.replacement}` : '')
+  const numbers = [
+    entry.action === 'LEASE_EXTENDED' && `${months(Number(m.months))}, now ends ${date(String(m.endDate))}, total ${kes(Number(m.total))}`,
+    entry.action === 'BREAKDOWN_REPORTED' && m.notes,
+    m.downtimeDays && [`${days(Number(m.downtimeDays))} down`, m.daysAdded ? `${days(Number(m.daysAdded))} added` : m.creditKes ? `${kes(Number(m.creditKes))} credited` : 'nothing owed'].join(', '),
+  ]
+  const detail = [entry.action === 'PAYMENT_VERIFIED' ? `${kes(Number(m.amountKes))}, ${m.reference}` : what, ...numbers, m.reason].filter(Boolean).map((d) => `: ${d}`).join('')
   return { text: (ACTIONS[entry.action] ?? humanise(entry.action)) + detail }
 }
 
@@ -107,7 +122,7 @@ export default function BookingDrawer({ id, onClose, onOpen, onChange }: Props) 
   const can = (status: BookingDetail['status']) => b.nextStatuses.includes(status)
   const closeKind = can('REJECTED') ? 'reject' : can('CANCELLED') ? 'cancel' : null
   // Remount forms when the booking changes, so they never keep values from the previous step.
-  const step = `${b.status}-${b.amountPaid}-${b.totalQuoteAmount}`
+  const step = [b.status, b.amountPaid, b.totalQuoteAmount, ...b.items.map((i) => `${i.itemStatus}${i.endDate}${i.breakdowns.map((log) => log.resolvedAt ?? 'open')}`)].join('-')
   const link = (text: string, onClick: () => void) => <button type="button" onClick={onClick} className="link text-[0.9375rem] font-semibold text-muted">{text}</button>
   const closeButton = closeKind && link(closeKind === 'reject' ? 'Reject request' : 'Cancel booking', () => setDetour('closing'))
   const form = { booking: b, now, onOpen, onDone: refresh, secondary: closeButton }
@@ -141,12 +156,15 @@ export default function BookingDrawer({ id, onClose, onOpen, onChange }: Props) 
               <a href={`/quote/${b.referenceCode}?k=${b.trackingKey}`} target="_blank" rel="noopener" className="link text-[0.9375rem] font-semibold">Open to print</a>
             </div>
             <Ledger className="mt-1">
-              <LedgerRow label={b.vatAmount === null ? 'Quoted total, no VAT' : `Quoted total, with ${kes(b.vatAmount)} VAT`} value={kes(b.totalQuoteAmount)} />
-              {b.payments.map((p) => <LedgerRow key={p.id} label={<>{date(p.createdAt)}, {p.mpesaOrBankRef}{p.verifiedBy && `, verified by ${p.verifiedBy.name}`}</>} value={`− ${kes(p.amountKes)}`} />)}
+              <LedgerRow label={b.vatAmount === null ? 'Total, no VAT' : `Total, with ${kes(b.vatAmount)} VAT`} value={kes(b.totalQuoteAmount)} />
+              {b.adjustments.credits > 0 && <LedgerRow label="Includes a breakdown credit of" value={kes(b.adjustments.credits)} />}
+              {b.adjustments.replacementTransport > 0 && <LedgerRow label="Includes replacement transport of" value={kes(b.adjustments.replacementTransport)} />}
+              {b.payments.map((p) => <LedgerRow key={p.id} label={<>{date(p.createdAt)}, {p.mpesaOrBankRef}{p.verifiedBy && `, verified by ${p.verifiedBy.name}`}</>} value={`−\u00a0${kes(p.amountKes)}`} />)}
               {b.payments.length > 0 && <LedgerRow strong label={balance < 0 ? 'Paid above the total' : 'Balance'} value={kes(Math.abs(balance))} />}
             </Ledger>
+            {b.nextPayment && <p className={`tabular mt-2 text-[0.9375rem] ${b.nextPayment.late ? 'font-semibold text-red' : 'text-muted'}`}>{b.nextPayment.late ? `${kes(b.nextPayment.amountKes)} is late, due since ${date(b.nextPayment.dueDate)}` : `Next payment: ${kes(b.nextPayment.amountKes)} by ${date(b.nextPayment.dueDate)}`}</p>}
             {['PAID', 'ACTIVE', 'OVERDUE', 'COMPLETED'].includes(b.status) && balance > 0 && (
-              <details className="mt-3"><summary className="font-semibold">Record a later payment</summary><div key={step} className="mt-4"><PaymentForm booking={b} onDone={refresh} /></div></details>
+              <details className="mt-3" open={b.nextPayment?.late}><summary className="font-semibold">Record a later payment</summary><div key={step} className="mt-4"><PaymentForm booking={b} onDone={refresh} /></div></details>
             )}
           </section>
         )}

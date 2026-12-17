@@ -25,6 +25,12 @@ export function addMonths(from: Date, months: number): Date {
   return new Date(local.getTime() - OFFSET_MS)
 }
 
+/** Kenya has no daylight saving, so a day is always 24 hours. */
+export const addDays = (from: Date, days: number) => new Date(from.getTime() + days * DAY_MS)
+
+/** Calendar days between two moments in Nairobi: Monday night to Tuesday morning is 1. */
+export const daysBetween = (from: Date, to: Date) => Math.round((parseNairobiDay(nairobiDay(to))!.getTime() - parseNairobiDay(nairobiDay(from))!.getTime()) / DAY_MS)
+
 export const formatDate = (date: Date) =>
   date.toLocaleDateString('en-GB', { timeZone: 'Africa/Nairobi', day: 'numeric', month: 'long', year: 'numeric' })
 

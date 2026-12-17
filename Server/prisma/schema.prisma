@@ -36,6 +36,21 @@ enum BookingItemStatus {
   CANCELLED
 }
 
+enum BreakdownCategory {
+  MECHANICAL_HYDRAULIC
+  ELECTRICAL
+  OPERATOR_SITE_DAMAGE
+  ROUTINE_SERVICE
+}
+
+/// How a breakdown was closed. Compensation is in daysAdded and creditKes, so a swap can carry it too.
+enum ResolutionAction {
+  EXTEND_END_DATE
+  INVOICE_CREDIT
+  UNIT_SWAPPED
+  NO_CREDIT
+}
+
 enum FleetCategory {
   LIGHT_COMMERCIAL
   MEDIUM_CARGO
@@ -85,6 +100,8 @@ model FleetItem {
   imageUrl         String?
 
   bookingItems BookingItem[]
+  breakdowns   BreakdownLog[]
+  swaps        SwappedUnit[]
   auditLogs    AuditLog[]
 
   createdAt DateTime @default(now())
@@ -106,7 +123,8 @@ model Booking {
   clientPhone  String? // E.164; required by the API; null only on migrated rows
   siteLocation String
 
-  // Totals for every machine together. Set when a quote is sent, and kept in step if a machine is removed.
+  // Totals for every machine together. Set when a quote is sent, and kept in step when a machine is
+  // removed, a lease is extended or a breakdown is credited.
   vatEnabled       Boolean @default(false)
   vatAmount        Int? // null = VAT not applied
   totalQuoteAmount Int?
@@ -155,8 +173,8 @@ model BookingItem {
   itemStatus  BookingItemStatus @default(PENDING)
 
   startDate      DateTime? // target start date requested by the client
-  durationMonths Int
-  endDate        DateTime? // set at handover
+  durationMonths Int // grows when the lease is extended
+  endDate        DateTime? // set at handover; moved by extensions and by breakdown days
 
   monthlyRateSnapshot Int
   mobilizationFee     Int? // null until quoted
@@ -172,8 +190,18 @@ model BookingItem {
   /// Staff took this machine off a booking that carried on. Null when the whole booking was closed.
   removedAt DateTime?
 
-  expiryReminderSentAt DateTime?
-  overdueAlertSentAt   DateTime?
+  /// The day the next unpaid month starts. Worked out from all receipts on the booking, oldest month
+  /// first, by src/lib/billing.ts. Null until delivery.
+  paidThroughDate DateTime?
+
+  expiryReminderSentAt   DateTime?
+  overdueAlertSentAt     DateTime?
+  paymentReminderSentAt  DateTime?
+  paymentLateAlertSentAt DateTime?
+
+  breakdowns BreakdownLog[]
+  /// Units that worked on this lease before `fleetItem` replaced them.
+  swaps      SwappedUnit[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -181,6 +209,58 @@ model BookingItem {
   @@index([bookingId, position])
   @@index([fleetItemId, itemStatus])
   @@index([itemStatus, endDate])
+  @@index([itemStatus, paidThroughDate])
+}
+
+/// One fault on a delivered machine, open until `resolvedAt` is set. At most one is open per machine
+/// (partial unique index "BreakdownLog_one_open_per_item" in the migration).
+model BreakdownLog {
+  id            String            @id @default(cuid())
+  bookingItemId String
+  bookingItem   BookingItem       @relation(fields: [bookingItemId], references: [id], onDelete: Cascade)
+  /// The unit that broke down, which a swap may since have replaced.
+  fleetItemId   String
+  fleetItem     FleetItem         @relation(fields: [fleetItemId], references: [id], onDelete: Restrict)
+  category      BreakdownCategory
+  lessorFault   Boolean
+  notes         String // staff only
+
+  reportedAt       DateTime
+  resolvedAt       DateTime?
+  downtimeDays     Int?
+  resolutionAction ResolutionAction?
+  /// Days added to the end of the lease.
+  daysAdded        Int               @default(0)
+  /// Rent credited, before VAT.
+  creditKes        Int               @default(0)
+  /// Transport for a replacement, charged only when the fault was the client's. Before VAT.
+  transportKes     Int               @default(0)
+  swappedUnit      SwappedUnit?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([bookingItemId, reportedAt])
+  @@index([fleetItemId, reportedAt])
+}
+
+/// A unit's time on a lease, kept when another unit took over from it.
+model SwappedUnit {
+  id                String       @id @default(cuid())
+  bookingItemId     String
+  bookingItem       BookingItem  @relation(fields: [bookingItemId], references: [id], onDelete: Cascade)
+  fleetItemId       String
+  fleetItem         FleetItem    @relation(fields: [fleetItemId], references: [id], onDelete: Restrict)
+  breakdownId       String       @unique
+  breakdown         BreakdownLog @relation(fields: [breakdownId], references: [id], onDelete: Cascade)
+  onSiteFrom        DateTime
+  onSiteTo          DateTime
+  startMeterReading Float?
+  endMeterReading   Float?
+  dispatchCondition Json?
+
+  @@index([bookingItemId, onSiteTo])
+  @@index([fleetItemId])
 }
 
 /// One row per receipt. Separate from Booking because leases are paid monthly, and

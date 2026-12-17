@@ -1,8 +1,12 @@
-import { Prisma, type Booking, type BookingItem, type BookingItemStatus, type BookingStatus, type FleetItem, type PaymentMethod } from '@prisma/client'
+import {
+  Prisma, type Booking, type BookingItem, type BookingItemStatus, type BookingStatus, type BreakdownCategory, type BreakdownLog, type FleetItem,
+  type PaymentMethod, type SwappedUnit,
+} from '@prisma/client'
 import { config } from '../config'
-import { addMonths } from './dates'
+import { paidThrough } from './billing'
+import { addDays, addMonths, DAY_MS, daysBetween, formatDate, nairobiDay } from './dates'
 import { badRequest, conflict, notFound } from './errors'
-import { calculateQuote, formatKes, liveItems, upfrontDue } from './pricing'
+import { calculateQuote, dailyCredit, formatKes, liveItems, upfrontDue, type Line } from './pricing'
 import { prisma } from './prisma'
 
 /**
@@ -19,7 +23,7 @@ const TRANSITIONS: Record<BookingStatus, readonly BookingStatus[]> = {
   APPROVED: ['PAID', 'CANCELLED'],
   PAID: ['ACTIVE', 'CANCELLED'],
   ACTIVE: ['OVERDUE', 'COMPLETED'],
-  OVERDUE: ['ACTIVE', 'COMPLETED'], // back to ACTIVE when the late machine returns and others are still working
+  OVERDUE: ['ACTIVE', 'COMPLETED'], // back to ACTIVE when the late machine returns, or its lease is extended
   COMPLETED: [],
   REJECTED: [],
   CANCELLED: [],
@@ -33,18 +37,37 @@ export const PAYABLE_STATUSES: BookingStatus[] = ['APPROVED', 'PAID', 'ACTIVE', 
 const DELIVERABLE_STATUSES: BookingStatus[] = ['PAID', 'ACTIVE', 'OVERDUE']
 
 type Tx = Prisma.TransactionClient
-export type ItemWithUnit = BookingItem & { fleetItem: FleetItem }
+export type ItemWithUnit = BookingItem & { fleetItem: FleetItem; breakdowns: BreakdownLog[]; swaps: (SwappedUnit & { fleetItem: FleetItem })[] }
 export type BookingWithItems = Booking & { items: ItemWithUnit[] }
-export const withItems = { items: { include: { fleetItem: true }, orderBy: [{ position: 'asc' }, { id: 'asc' }] } } satisfies Prisma.BookingInclude
+const itemDetails = {
+  fleetItem: true,
+  breakdowns: { orderBy: { reportedAt: 'asc' } },
+  swaps: { orderBy: { onSiteTo: 'asc' }, include: { fleetItem: true } },
+} satisfies Prisma.BookingItemInclude
+export const withItems = { items: { include: itemDetails, orderBy: [{ position: 'asc' }, { id: 'asc' }] } } satisfies Prisma.BookingInclude
 
 const label = (status: BookingStatus | BookingItemStatus) => status.toLowerCase().replace('_', ' ')
 export const unitLabel = (unit: Pick<FleetItem, 'name' | 'registrationOrAssetCode'>) => `${unit.name} (${unit.registrationOrAssetCode})`
 const unitsOf = (items: ItemWithUnit[]) => items.map((i) => unitLabel(i.fleetItem))
 
+/**
+ * A booking with everything in `withItems`, read one query at a time. Inside a transaction there is a
+ * single connection, and Prisma would otherwise load breakdowns and swaps on it at the same moment.
+ */
+export async function loadBooking(tx: Tx, bookingId: string): Promise<BookingWithItems | null> {
+  const booking = await tx.booking.findUnique({ where: { id: bookingId }, include: { items: { include: { fleetItem: true }, orderBy: withItems.items.orderBy } } })
+  if (!booking) return null
+  const ofItems = { bookingItemId: { in: booking.items.map((i) => i.id) } }
+  const breakdowns = await tx.breakdownLog.findMany({ where: ofItems, ...itemDetails.breakdowns })
+  const swaps = await tx.swappedUnit.findMany({ where: ofItems, ...itemDetails.swaps })
+  const of = <T extends { bookingItemId: string }>(list: T[], id: string) => list.filter((entry) => entry.bookingItemId === id)
+  return { ...booking, items: booking.items.map((i) => ({ ...i, breakdowns: of(breakdowns, i.id), swaps: of(swaps, i.id) })) }
+}
+
 /** Locks the booking row so concurrent actions on it, or on any of its machines, run one after the other. */
 async function lockBooking(tx: Tx, bookingId: string): Promise<BookingWithItems> {
   await tx.$queryRaw`SELECT "id" FROM "Booking" WHERE "id" = ${bookingId} FOR UPDATE`
-  const booking = await tx.booking.findUnique({ where: { id: bookingId }, include: withItems })
+  const booking = await loadBooking(tx, bookingId)
   if (!booking) throw notFound('Booking')
   return booking
 }
@@ -82,7 +105,10 @@ function assertCan(booking: Booking, to: BookingStatus, hint?: string) {
   throw conflict(`${booking.referenceCode} is ${label(booking.status)}${hint ? `. ${hint}` : `, so it cannot be moved to ${label(to)}.`}`, 'INVALID_TRANSITION')
 }
 
-/** Writes the booking and its audit entry together. `to` may be the current status, for events that do not change it. */
+/**
+ * Writes the booking and its audit entry together. `to` may be the current status, for events that do
+ * not change it. Every action ends here, so this is also where paid-through dates are brought up to date.
+ */
 async function record(
   tx: Tx,
   booking: BookingWithItems,
@@ -101,18 +127,66 @@ async function record(
       metadata: { ...(input.item ? { unit: unitLabel(input.item.fleetItem) } : {}), ...input.metadata },
     },
   })
-  return tx.booking.update({ where: { id: booking.id }, data: { ...input.data, status: to }, include: withItems })
+  await tx.booking.update({ where: { id: booking.id }, data: { ...input.data, status: to } })
+  const updated = (await loadBooking(tx, booking.id))!
+  await updatePaidThrough(tx, updated)
+  return updated
 }
 
+/** Stores each delivered machine's paid-through date. When it moves, its payment messages may go out again. */
+async function updatePaidThrough(tx: Tx, booking: BookingWithItems) {
+  for (const item of liveItems(booking)) {
+    const { date } = paidThrough(booking, item)
+    if (!date || date.getTime() === item.paidThroughDate?.getTime()) continue
+    const data = { paidThroughDate: date, paymentReminderSentAt: null, paymentLateAlertSentAt: null }
+    await tx.bookingItem.update({ where: { id: item.id }, data })
+    Object.assign(item, data)
+  }
+}
+
+/** Works out paid-through dates for a booking that was already on site before they were tracked. */
+export function backfillPaidThrough(bookingId: string) {
+  return prisma.$transaction(async (tx) => updatePaidThrough(tx, await lockBooking(tx, bookingId)))
+}
+
+type Breakdowns = { breakdowns: Pick<BreakdownLog, 'resolvedAt' | 'lessorFault'>[] }
+export const openBreakdown = <T extends { resolvedAt: Date | null }>(item: { breakdowns: T[] }) => item.breakdowns.find((b) => b.resolvedAt === null)
+/** Stopped by a fault of ours. Its dates are about to move, so nobody is chased about them meanwhile. */
+export const isOnHold = (item: Breakdowns) => openBreakdown(item)?.lessorFault === true
+
+type Dated = Pick<BookingItem, 'itemStatus' | 'endDate'> & Breakdowns
 /** Still on site after its end date. */
-export const isLate = (item: Pick<BookingItem, 'itemStatus' | 'endDate'>, now: Date) => item.itemStatus === 'ON_SITE' && item.endDate !== null && item.endDate <= now
+export const isLate = (item: Dated, now: Date) => item.itemStatus === 'ON_SITE' && item.endDate !== null && item.endDate <= now && !isOnHold(item)
 
 /** Where a delivered booking stands, judged from its machines. */
-function statusFrom(items: Pick<BookingItem, 'itemStatus' | 'endDate'>[], now: Date): BookingStatus {
+function statusFrom(items: Dated[], now: Date): BookingStatus {
   if (!items.some((i) => LOCKING_ITEM_STATUSES.includes(i.itemStatus))) return 'COMPLETED'
   return items.some((i) => isLate(i, now)) ? 'OVERDUE' : 'ACTIVE'
 }
 const statusData = (status: BookingStatus, now: Date) => (status === 'COMPLETED' ? { completedAt: now } : {})
+
+const totals = (booking: Booking, lines: Line[]) => {
+  const { vatAmount, total } = calculateQuote(lines, booking.vatEnabled)
+  return { vatAmount, totalQuoteAmount: total }
+}
+
+const REMINDER_DAYS = 7
+/**
+ * A lease end moved by months and days. Counted from handover where possible, so a lease that started on
+ * the 31st is not cut short for good by one February. `resend` lets messages about the old date go out again.
+ */
+function moveEnd(item: ItemWithUnit, by: { months?: number; days?: number }, now: Date) {
+  const { months = 0, days = 0 } = by
+  const from = (n: number, extra: number) => item.activatedAt && addDays(addMonths(item.activatedAt, n), extra + item.breakdowns.reduce((sum, b) => sum + b.daysAdded, 0))
+  const current = item.endDate ?? now
+  const asPlanned = from(item.durationMonths, 0)?.getTime() === current.getTime()
+  const endDate = (asPlanned && from(item.durationMonths + months, days)) || addDays(addMonths(current, months), days)
+  const resend = {
+    ...(endDate.getTime() > now.getTime() + REMINDER_DAYS * DAY_MS ? { expiryReminderSentAt: null } : {}),
+    ...(endDate > now ? { overdueAlertSentAt: null } : {}),
+  }
+  return { endDate, ...resend }
+}
 
 /** PENDING_REVIEW | QUOTED -> QUOTED. Needs a price for every machine on the booking. */
 export function sendQuote(
@@ -190,10 +264,7 @@ export function removeMachine(bookingId: string, itemId: string, staffUserId: st
     await tx.bookingItem.update({ where: { id: item.id }, data: { itemStatus: 'CANCELLED', removedAt: now } })
 
     const data: Prisma.BookingUncheckedUpdateInput = {}
-    if (booking.totalQuoteAmount !== null) {
-      const quote = calculateQuote(rest, booking.vatEnabled)
-      Object.assign(data, { vatAmount: quote.vatAmount, totalQuoteAmount: quote.total })
-    }
+    if (booking.totalQuoteAmount !== null) Object.assign(data, totals(booking, rest))
     let status = booking.status
     if (status === 'APPROVED' && booking.amountPaid && booking.amountPaid >= upfrontDue({ ...booking, items: rest })) {
       // What the client has already paid covers the machines that are left.
@@ -321,6 +392,7 @@ export function takeBack(bookingId: string, itemId: string, staffUserId: string,
     if (item.itemStatus !== 'ON_SITE') {
       throw conflict(`${unitLabel(item.fleetItem)} is ${label(item.itemStatus)}. Only a machine on site can be returned.`, 'INVALID_TRANSITION')
     }
+    if (openBreakdown(item)) throw conflict('Close the open breakdown first, so the client gets the days or credit they are owed.', 'BREAKDOWN_OPEN')
     await lockUnits(tx, [item.fleetItemId])
     assertMeterNotBackwards('endMeterReading', input.endMeterReading, item.startMeterReading, 'handover reading')
     const now = new Date()
@@ -352,6 +424,149 @@ export function takeBack(bookingId: string, itemId: string, staffUserId: string,
     }
     return updated
   })
+}
+
+/** Adds whole months to one machine's lease at the same rate, with no new transport. Works after the end date too. */
+export function extendLease(bookingId: string, itemId: string, staffUserId: string, input: { months: number; endDate: Date }) {
+  return prisma.$transaction(async (tx) => {
+    const booking = await lockBooking(tx, bookingId)
+    const item = onSiteItem(booking, itemId, 'extended')
+    // Two clicks, or two people, must not extend the same lease twice.
+    if (item.endDate?.getTime() !== input.endDate.getTime()) throw conflict('This lease has changed since you opened it. Check the new end date before extending it.', 'LEASE_CHANGED')
+    const now = new Date()
+    const change = { durationMonths: item.durationMonths + input.months, ...moveEnd(item, { months: input.months }, now) }
+    await tx.bookingItem.update({ where: { id: item.id }, data: change })
+    const items = liveItems(booking).map((i) => (i.id === item.id ? { ...i, ...change } : i))
+    const total = totals(booking, items)
+    return record(tx, booking, statusFrom(items, now), {
+      action: 'LEASE_EXTENDED',
+      staffUserId,
+      item,
+      data: total,
+      metadata: { months: input.months, previousEndDate: input.endDate.toISOString(), endDate: change.endDate.toISOString(), previousTotal: booking.totalQuoteAmount, total: total.totalQuoteAmount },
+    })
+  })
+}
+
+function onSiteItem(booking: BookingWithItems, itemId: string, verb: string) {
+  const item = itemOf(booking, itemId)
+  if (item.itemStatus === 'ON_SITE') return item
+  throw conflict(`${unitLabel(item.fleetItem)} is ${label(item.itemStatus)}. Only a machine on site can be ${verb}.`, 'INVALID_TRANSITION')
+}
+
+/** A day typed by staff, as a moment: now if it is today, otherwise the start of that day, but never before `earliest`. */
+function momentOn(field: string, day: Date, earliest: Date, message: string) {
+  const now = new Date()
+  if (nairobiDay(day) < nairobiDay(earliest)) throw badRequest(message, 'INVALID', { [field]: message })
+  const moment = nairobiDay(day) === nairobiDay(now) ? now : day
+  return moment < earliest ? earliest : moment
+}
+
+/** Opens a breakdown on a machine that is on site. While it is our fault, its due dates are on hold. */
+export function reportBreakdown(bookingId: string, itemId: string, staffUserId: string, input: { reportedOn: Date; category: BreakdownCategory; lessorFault: boolean; notes: string }) {
+  return prisma.$transaction(async (tx) => {
+    const booking = await lockBooking(tx, bookingId)
+    const item = onSiteItem(booking, itemId, 'reported as broken down')
+    if (openBreakdown(item)) throw conflict('This machine already has an open breakdown.', 'BREAKDOWN_OPEN')
+    // A day already counted in an earlier breakdown must not be counted twice.
+    const earliest = item.breakdowns.at(-1)?.resolvedAt ?? item.activatedAt ?? new Date(0)
+    const reportedAt = momentOn('reportedOn', input.reportedOn, earliest, `Choose ${formatDate(earliest)} or later.`)
+    const { category, lessorFault, notes } = input
+    const log = await tx.breakdownLog.create({ data: { bookingItemId: item.id, fleetItemId: item.fleetItemId, category, lessorFault, notes, reportedAt } })
+    const items = liveItems(booking).map((i) => (i.id === item.id ? { ...i, breakdowns: [...i.breakdowns, log] } : i))
+    return record(tx, booking, statusFrom(items, new Date()), {
+      action: 'BREAKDOWN_REPORTED',
+      staffUserId,
+      item,
+      metadata: { breakdownId: log.id, category, lessorFault, notes, reportedAt: reportedAt.toISOString() },
+    })
+  })
+}
+
+export interface Resolution {
+  resolvedOn: Date
+  lessorFault: boolean
+  /** How we make up for lost days. Ignored when the fault was not ours. */
+  compensation: 'EXTEND_END_DATE' | 'INVOICE_CREDIT'
+  /** Set when another unit takes over instead of the broken one being repaired on site. */
+  replacement?: { fleetItemId: string; endMeterReading: number; startMeterReading: number; condition: Condition; transportKes: number }
+}
+
+/**
+ * Closes the open breakdown. If it was our fault, each lost day (at least one) is added to the lease or
+ * credited at 1/30 of the monthly rate. A replacement keeps the same item, rate and dates: the old unit's
+ * time on the lease is kept in SwappedUnit, and it goes to maintenance.
+ */
+export function resolveBreakdown(bookingId: string, itemId: string, staffUserId: string, input: Resolution) {
+  return prisma.$transaction(async (tx) => {
+    const booking = await lockBooking(tx, bookingId)
+    const item = onSiteItem(booking, itemId, 'repaired or replaced')
+    const open = openBreakdown(item)
+    if (!open) throw conflict('This machine has no open breakdown.', 'NO_BREAKDOWN')
+    const { lessorFault, replacement } = input
+    const resolvedAt = momentOn('resolvedOn', input.resolvedOn, open.reportedAt, `Choose ${formatDate(open.reportedAt)} or later.`)
+    const downtimeDays = Math.max(1, daysBetween(open.reportedAt, resolvedAt))
+    const credited = item.breakdowns.reduce((sum, b) => sum + b.creditKes, 0)
+    const daysAdded = lessorFault && input.compensation === 'EXTEND_END_DATE' ? downtimeDays : 0
+    // Never more than the rent itself.
+    const creditKes = lessorFault && input.compensation === 'INVOICE_CREDIT' ? Math.min(dailyCredit(item.monthlyRateSnapshot, downtimeDays), item.monthlyRateSnapshot * item.durationMonths - credited) : 0
+    const now = new Date()
+    const change: Prisma.BookingItemUncheckedUpdateInput & { endDate?: Date } = daysAdded ? moveEnd(item, { days: daysAdded }, now) : {}
+    const log = await tx.breakdownLog.update({
+      where: { id: open.id },
+      data: {
+        resolvedAt, lessorFault, downtimeDays, daysAdded, creditKes,
+        transportKes: lessorFault ? 0 : (replacement?.transportKes ?? 0),
+        resolutionAction: replacement ? 'UNIT_SWAPPED' : lessorFault ? input.compensation : 'NO_CREDIT',
+      },
+    })
+    const unit = replacement ? await replaceUnit(tx, booking, item, log, replacement, staffUserId) : null
+    if (unit) Object.assign(change, { fleetItemId: unit.id, startMeterReading: replacement!.startMeterReading, dispatchCondition: replacement!.condition })
+    if (Object.keys(change).length) await tx.bookingItem.update({ where: { id: item.id }, data: change })
+
+    const items = liveItems(booking).map((i) => (i.id === item.id ? { ...i, endDate: change.endDate ?? i.endDate, breakdowns: i.breakdowns.map((b) => (b.id === log.id ? log : b)) } : i))
+    const total = log.creditKes || log.transportKes ? totals(booking, items) : null
+    const updated = await record(tx, booking, statusFrom(items, now), {
+      action: unit ? 'UNIT_REPLACED' : 'BREAKDOWN_RESOLVED',
+      staffUserId,
+      item,
+      data: total ?? {},
+      metadata: {
+        breakdownId: log.id, lessorFault, downtimeDays, resolutionAction: log.resolutionAction, daysAdded, creditKes, transportKes: log.transportKes,
+        ...(unit ? { replacement: unitLabel(unit), endMeterReading: replacement!.endMeterReading, startMeterReading: replacement!.startMeterReading } : {}),
+        ...(change.endDate ? { previousEndDate: item.endDate?.toISOString() ?? null, endDate: change.endDate.toISOString() } : {}),
+        ...(total ? { previousTotal: booking.totalQuoteAmount, total: total.totalQuoteAmount } : {}),
+      },
+    })
+    return { booking: updated, breakdownId: log.id }
+  })
+}
+
+/** Moves both units: the broken one into maintenance, the replacement onto this lease. Returns the replacement. */
+async function replaceUnit(tx: Tx, booking: BookingWithItems, item: ItemWithUnit, log: BreakdownLog, input: NonNullable<Resolution['replacement']>, staffUserId: string) {
+  const units = await lockUnits(tx, [item.fleetItemId, input.fleetItemId])
+  const unit = units.find((u) => u.id === input.fleetItemId)
+  if (!unit) throw notFound('Unit')
+  if (unit.category !== item.fleetItem.category) throw conflict('Choose a machine of the same type.', 'WRONG_TYPE')
+  if (liveItems(booking).some((i) => i.fleetItemId === unit.id && LOCKING_ITEM_STATUSES.includes(i.itemStatus))) throw conflict('That machine is already on this booking.', 'ALREADY_LISTED')
+  const problem = whyUnavailable(unit, (await holdersOf(tx, [unit.id], booking.id)).get(unit.id))
+  if (problem) throw conflict(problem.text, problem.code)
+  assertMeterNotBackwards('endMeterReading', input.endMeterReading, item.startMeterReading, 'handover reading')
+  assertMeterNotBackwards('startMeterReading', input.startMeterReading, unit.currentMeterReading, 'last recorded reading')
+
+  const onSiteTo = log.resolvedAt!
+  await tx.swappedUnit.create({
+    data: {
+      bookingItemId: item.id, fleetItemId: item.fleetItemId, breakdownId: log.id, onSiteTo,
+      onSiteFrom: item.swaps.at(-1)?.onSiteTo ?? item.activatedAt ?? onSiteTo,
+      startMeterReading: item.startMeterReading, endMeterReading: input.endMeterReading,
+      dispatchCondition: item.dispatchCondition ?? undefined,
+    },
+  })
+  await tx.fleetItem.update({ where: { id: item.fleetItemId }, data: { currentMeterReading: input.endMeterReading, isBlacklisted: true, blacklistReason: log.notes, blacklistedAt: new Date() } })
+  await tx.fleetItem.update({ where: { id: unit.id }, data: { currentMeterReading: input.startMeterReading } })
+  await tx.auditLog.create({ data: { bookingId: booking.id, fleetItemId: item.fleetItemId, staffUserId, action: 'UNIT_BLACKLISTED', metadata: { unit: unitLabel(item.fleetItem), reason: log.notes } } })
+  return unit
 }
 
 /** Rejects or cancels the whole booking, releasing every machine it held. */

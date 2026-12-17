@@ -15,6 +15,7 @@ const LINKS = [
   { href: '/staff', label: 'Bookings' },
   { href: '/staff/callbacks', label: 'Callbacks' },
   { href: '/staff/fleet', label: 'Fleet' },
+  { href: '/staff/agreement', label: 'Agreement' },
 ]
 
 export default function StaffShell({ session, children }: { session: StaffSession; children: ReactNode }) {
@@ -44,10 +45,10 @@ export default function StaffShell({ session, children }: { session: StaffSessio
 
   return (
     <SessionContext value={session}>
-      <header className="bg-ink text-white">
+      <header className="bg-ink text-white print:hidden">
         <div className="mx-auto flex max-w-[100rem] flex-wrap items-center gap-x-8 px-4 sm:px-6">
           <Link href="/staff" className="py-4"><Wordmark /></Link>
-          <nav aria-label="Staff" className="order-last flex w-full gap-6 sm:order-none sm:w-auto">
+          <nav aria-label="Staff" className="order-last flex w-full gap-5 sm:order-none sm:gap-6 sm:w-auto">
             {LINKS.map((link) => (
               <Link key={link.href} href={link.href} aria-current={pathname === link.href ? 'page' : undefined} className="border-b-4 border-transparent py-3 font-semibold text-faint hover:text-white aria-[current]:border-amber aria-[current]:text-white sm:py-5">
                 {link.label}

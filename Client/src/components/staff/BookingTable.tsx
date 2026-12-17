@@ -1,6 +1,6 @@
 import Dash from '@/components/ui/Dash'
 import StatusPill from '@/components/ui/StatusPill'
-import { clientNames, date, dateTime, kes, monthsRange } from '@/lib/format'
+import { clientNames, date, dateTime, days, daysBetween, kes, monthsRange } from '@/lib/format'
 import type { BookingRow, BookingStatus } from '@/lib/types'
 import { NEXT_STEP } from './bookingViews'
 
@@ -13,8 +13,8 @@ export interface BookingGroup {
 const DAY = 86_400_000
 const time = (iso: string | null) => (iso ? new Date(iso).getTime() : Infinity)
 
-/** The next end date among machines on site, or the first planned start before that. */
-const nextEnd = (b: BookingRow) => b.items.filter((i) => i.itemStatus === 'ON_SITE' && i.endDate).map((i) => i.endDate!).sort()[0] ?? null
+/** The next end date among machines on site, leaving out any stopped by a fault of ours. Or the first planned start before that. */
+const nextEnd = (b: BookingRow) => b.items.filter((i) => i.itemStatus === 'ON_SITE' && i.endDate && !i.breakdowns.some((log) => log.lessorFault)).map((i) => i.endDate!).sort()[0] ?? null
 const firstStart = (b: BookingRow) => b.items.map((i) => i.startDate).filter((d) => d !== null).sort()[0] ?? null
 
 /** Most urgent first. Only when the whole group is loaded; otherwise the API's newest-first order stands. */
@@ -41,14 +41,17 @@ function KeyDate({ b, now }: { b: BookingRow; now: number }) {
   const ends = nextEnd(b)
   // Late from the moment it ends, even before the next automatic check marks the booking overdue.
   if (ends && time(ends) < now) {
-    const late = Math.max(1, Math.floor((now - time(ends)) / DAY))
-    return <><span className="font-semibold text-red">{late} {late === 1 ? 'day' : 'days'} overdue</span><br /><span className="text-muted">Ended {date(ends)}</span></>
+    return <><span className="font-semibold text-red">{days(Math.max(1, Math.floor((now - time(ends)) / DAY)))} overdue</span><br /><span className="text-muted">Ended {date(ends)}</span></>
   }
+  const broken = b.items.flatMap((i) => i.breakdowns).map((log) => log.reportedAt).sort()[0]
+  if (broken) return <><span className="font-semibold text-red">Breakdown open</span><br /><span className="text-muted">{days(Math.max(1, daysBetween(broken, new Date(now))))}</span></>
+  const unpaid = b.items.filter((i) => i.itemStatus === 'ON_SITE' && i.paidThroughDate && time(i.paidThroughDate) < now && time(i.paidThroughDate) < time(i.endDate)).map((i) => i.paidThroughDate).sort()[0]
+  if (unpaid) return <><span className="font-semibold text-red">Payment late</span><br /><span className="text-muted">Since {date(unpaid)}</span></>
   const waiting = b.items.filter((i) => i.itemStatus === 'RESERVED').length
   if (b.status === 'ACTIVE' && waiting > 0) return <><span className="font-semibold text-amber-text">{waiting} still to deliver</span><br /><span className="text-muted">{ends ? `First ends ${date(ends)}` : ''}</span></>
   if (b.status === 'ACTIVE' && ends) {
     const left = daysTo(ends)
-    return <>{b.items.length > 1 ? 'Next ends' : 'Ends'} {date(ends)}<br /><span className={left <= 7 ? 'font-semibold text-amber-text' : 'text-muted'}>{left} {left === 1 ? 'day' : 'days'} left</span></>
+    return <>{b.items.length > 1 ? 'Next ends' : 'Ends'} {date(ends)}<br /><span className={left <= 7 ? 'font-semibold text-amber-text' : 'text-muted'}>{days(left)} left</span></>
   }
   if (b.status === 'COMPLETED' || b.status === 'REJECTED' || b.status === 'CANCELLED') return <span className="text-muted">Requested<br />{date(b.createdAt)}</span>
   const start = firstStart(b)

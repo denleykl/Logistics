@@ -1,6 +1,7 @@
-import type { BookingStatus, Inquiry } from '@prisma/client'
+import type { BookingStatus, BreakdownLog, Inquiry } from '@prisma/client'
 import { config } from '../config'
-import { unitLabel, type BookingWithItems, type ItemWithUnit, type PaymentOutcome } from './booking-state-machine'
+import { nextPayment, owedBy } from './billing'
+import { openBreakdown, unitLabel, type BookingWithItems, type ItemWithUnit, type PaymentOutcome } from './booking-state-machine'
 import { formatDate, formatDateTime } from './dates'
 import { sendEmail, type DeliveryResult } from './email'
 import { paymentInstructions } from './payment-instructions'
@@ -15,13 +16,22 @@ export type ClientEvent =
   | 'EXPIRY_REMINDER'
   | 'MACHINE_RETURNED' // one is back, others are still out
   | 'MACHINE_REMOVED' // reserved for the client, then taken off the booking
-export type StaffEvent = 'NEW_REQUEST' | 'LEASE_OVERDUE'
+  | 'PAYMENT_REMINDER' // the next month starts within 7 days
+  | 'LEASE_EXTENDED'
+  | 'BREAKDOWN_REPORTED'
+  | 'BREAKDOWN_RESOLVED'
+  | 'UNIT_REPLACED'
+export type StaffEvent = 'NEW_REQUEST' | 'LEASE_OVERDUE' | 'PAYMENT_LATE'
 
 export interface Details {
   receipt?: { reference: string; amountKes: number; outcome: PaymentOutcome }
   /** The machines this message is about, when it is not the whole booking. */
   items?: ItemWithUnit[]
   reason?: string
+  /** Months added by an extension. */
+  months?: number
+  /** The breakdown that was just closed. */
+  breakdown?: BreakdownLog
 }
 
 /** One message, written once and rendered to HTML, plain text and SMS. */
@@ -55,6 +65,22 @@ const named = (items: ItemWithUnit[]) => (items.length === 1 ? unitLabel(items[0
 const brief = (items: ItemWithUnit[]) => (items.length === 1 ? items[0].fleetItem.name : `${items.length} machines`)
 const earliestEnd = (items: ItemWithUnit[]) => items.map((i) => i.endDate).filter((d) => d !== null).sort((a, b) => a.getTime() - b.getTime())[0]
 const day = (date: Date | null | undefined) => (date ? formatDate(date) : 'a date to be confirmed')
+const days = (n: number) => `${n} ${n === 1 ? 'day' : 'days'}`
+
+/** What a closed breakdown means for the client's lease: one sentence for email, one short one for SMS. */
+function outcome(b: BookingWithItems, item: ItemWithUnit, log: BreakdownLog): { rows: Row[]; email: string; sms: string } {
+  const lost: Row = ['Days lost', String(log.downtimeDays ?? 0)]
+  const total = formatKes(b.totalQuoteAmount ?? 0)
+  if (log.daysAdded) {
+    return { rows: [lost, ['New end date', day(item.endDate)]], email: `You do not lose the time. We have added ${days(log.daysAdded)} to the end of your lease, free of charge.`, sms: `${days(log.daysAdded)} added free. Lease now ends ${day(item.endDate)}.` }
+  }
+  if (log.creditKes) {
+    const credit = `${formatKes(log.creditKes)}${b.vatEnabled ? ' (before VAT)' : ''}`
+    return { rows: [lost, ['Credit', credit], ['New total', total]], email: 'You do not pay for the time you lost. We have taken it off your bill.', sms: `${formatKes(log.creditKes)} credited for ${days(log.downtimeDays ?? 0)} lost. New total ${total}.` }
+  }
+  const transport: Row[] = log.transportKes ? [['Transport for the replacement', formatKes(log.transportKes)], ['New total', total]] : []
+  return { rows: transport, email: `Your lease dates stay the same${transport.length ? ', and the transport is added to your bill' : ''}.`, sms: `Your lease still ends ${day(item.endDate)}.` }
+}
 
 function paymentRows(b: BookingWithItems): Row[] {
   const how = paymentInstructions(b.referenceCode)
@@ -81,7 +107,7 @@ function paymentSms(b: BookingWithItems) {
 
 const noPaymentDetails = 'Our finance team will send you payment details. Do not pay anyone until you have them from us.'
 
-export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt, items: about, reason }: Details = {}): Message {
+export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt, items: about, reason, months: addedMonths, breakdown }: Details = {}): Message {
   const url = trackingUrl(b.referenceCode)
   const ref = b.referenceCode
   const hello = `Hello ${b.clientName},`
@@ -161,6 +187,7 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
           ['Receipt', receipt?.reference ?? ''],
           ['Amount', formatKes(receipt?.amountKes ?? 0)],
           ['Paid so far', formatKes(paid)],
+          ...all.filter((i) => i.itemStatus === 'ON_SITE' && i.paidThroughDate).map((i): Row => [`${unitLabel(i.fleetItem)} is paid through`, day(i.paidThroughDate)]),
         ],
         total: [remainingLabel, formatKes(remaining)],
         action: view,
@@ -219,6 +246,83 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
         ],
         action: view,
         sms: `${company.name}: lease ${ref} (${brief(items)}) ends ${ends}. Contact us to renew or arrange collection.${company.phone ? ` ${company.phone}` : ''}`,
+      }
+    }
+    case 'PAYMENT_REMINDER': {
+      const due = items.map((i) => i.paidThroughDate!).sort((x, y) => x.getTime() - y.getTime())
+      const amount = formatKes(owedBy(b, due[due.length - 1]))
+      const rows = paymentRows(b)
+      return {
+        subject: `${ref}: next payment due on ${day(due[0])}`,
+        heading: 'Your next month is coming up',
+        intro: [hello, `A friendly reminder that the next month for ${yours} starts on ${day(due[0])}. If you have already paid, thank you, and please ignore this.`],
+        rows: items.map((i): Row => [one ? 'Paid through' : `${unitLabel(i.fleetItem)} is paid through`, day(i.paidThroughDate)]),
+        total: [one ? `Due by ${day(due[0])}` : 'Due now for these months', amount],
+        outro: [rows.length ? 'To keep your money safe, please pay only to these details:' : noPaymentDetails, ...(one ? [] : [contactLine()])],
+        payment: rows,
+        action: view,
+        sms: `${company.name}: lease ${ref} (${brief(items)}), ${amount} is due by ${day(due[0])} for the next month. ${paymentSms(b)} Already paid? Please ignore this.`,
+      }
+    }
+    case 'LEASE_EXTENDED': {
+      const [i] = items
+      const next = nextPayment(b, new Date())
+      const added = months(addedMonths ?? 0)
+      return {
+        subject: `${ref}: your lease now ends on ${day(i.endDate)}`,
+        heading: 'Your lease is extended',
+        intro: [hello, `The ${unitLabel(i.fleetItem)} stays with you for ${addedMonths} more ${addedMonths === 1 ? 'month' : 'months'}, at the same monthly rate. There is no new transport charge.`],
+        rows: [['New end date', day(i.endDate)], ['Monthly rate', formatKes(i.monthlyRateSnapshot)], ...(next ? [['Next payment', `${formatKes(next.amountKes)} by ${day(next.dueDate)}`] as Row] : [])],
+        total: ['New total', formatKes(b.totalQuoteAmount ?? 0)],
+        outro: [contactLine()],
+        action: view,
+        sms: `${company.name}: lease ${ref} (${i.fleetItem.name}) is extended by ${added}. It now ends ${day(i.endDate)}. New total ${formatKes(b.totalQuoteAmount ?? 0)}.`,
+      }
+    }
+    case 'BREAKDOWN_REPORTED':
+      if (openBreakdown(items[0])?.category === 'ROUTINE_SERVICE') {
+        return {
+          subject: `${ref}: the ${items[0].fleetItem.name} is being serviced`,
+          heading: 'Time for a service',
+          intro: [hello, `The ${named(items)} at ${b.siteLocation} is stopped for its service. This keeps it safe and working well for you, and there is nothing to pay.`],
+          outro: ['We will tell you as soon as it is ready to work again.', contactLine()],
+          action: view,
+          sms: `${company.name}: the ${items[0].fleetItem.name} on ${ref} is stopped for its service. Nothing to pay. We will tell you when it is ready.`,
+        }
+      }
+      return {
+        subject: `${ref}: we are working on the ${items[0].fleetItem.name}`,
+        heading: 'We are on it',
+        intro: [hello, `We have logged a problem with the ${named(items)} at ${b.siteLocation}, and our team is working on it. Please keep the machine switched off until we tell you it is safe to use.`],
+        outro: ['We will write to you as soon as it is sorted out, and tell you what it means for your lease.', contactLine()],
+        action: view,
+        sms: `${company.name}: we have logged the problem with the ${items[0].fleetItem.name} on ${ref} and are working on it. Please keep it off until we confirm it is safe.${company.phone ? ` ${company.phone}` : ''}`,
+      }
+    case 'BREAKDOWN_RESOLVED': {
+      const result = outcome(b, items[0], breakdown!)
+      const done = breakdown!.category === 'ROUTINE_SERVICE' ? 'serviced' : 'fixed'
+      return {
+        subject: `${ref}: the ${items[0].fleetItem.name} is back at work`,
+        heading: 'Your machine is ready to work again',
+        intro: [hello, `The ${named(items)} is ${done} and safe to use. ${result.email}`],
+        rows: result.rows,
+        outro: [`Thank you for your patience. ${contactLine()}`],
+        action: view,
+        sms: `${company.name}: the ${items[0].fleetItem.name} on ${ref} is ${done} and ready to work. ${result.sms}`,
+      }
+    }
+    case 'UNIT_REPLACED': {
+      const [i] = items
+      const before = i.swaps.find((s) => s.breakdownId === breakdown!.id)!.fleetItem
+      const result = outcome(b, i, breakdown!)
+      return {
+        subject: `${ref}: your replacement machine is on site`,
+        heading: 'Your replacement is on site',
+        intro: [hello, `The ${unitLabel(i.fleetItem)} has taken over from the ${unitLabel(before)}. Your rate and agreement stay the same. ${result.email}`],
+        rows: [['Starting meter', meter(i, i.startMeterReading)], ...result.rows],
+        outro: [contactLine()],
+        action: view,
+        sms: `${company.name}: ${unitLabel(i.fleetItem)} has replaced ${before.registrationOrAssetCode} on ${ref}, same rate. ${result.sms}`,
       }
     }
     case 'MACHINE_RETURNED': {
@@ -306,6 +410,18 @@ function staffMessage(event: StaffEvent, b: BookingWithItems, items: ItemWithUni
       rows: [...people, ['KRA PIN', b.kraPin ?? 'Not recorded'], ...items.map((i): Row => [unitLabel(i.fleetItem), `${months(i.durationMonths)} from ${day(i.startDate)}`])],
       action: { label: 'Open in the dashboard', url },
       sms: `New request ${b.referenceCode}: ${what}, ${b.companyName}, ${b.siteLocation}.`,
+    }
+  }
+  if (event === 'PAYMENT_LATE') {
+    const owed = formatKes(owedBy(b, new Date()))
+    return {
+      subject: `Payment late: ${b.referenceCode}, ${owed}`,
+      heading: 'A monthly payment is late',
+      intro: [`${named(items)} on ${b.referenceCode} ${items.length === 1 ? 'is' : 'are'} on site past the last month paid for.`],
+      rows: [...items.map((i): Row => [unitLabel(i.fleetItem), `Paid through ${day(i.paidThroughDate)}`]), ...people],
+      total: ['Owed now', owed],
+      action: { label: 'Open in the dashboard', url },
+      sms: `PAYMENT LATE ${b.referenceCode}: ${owed} owed, ${brief(items)}. Client ${b.clientName} ${b.clientPhone ?? ''}`,
     }
   }
   return {

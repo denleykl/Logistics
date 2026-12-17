@@ -1,6 +1,7 @@
 export type BookingStatus = 'PENDING_REVIEW' | 'QUOTED' | 'APPROVED' | 'PAID' | 'ACTIVE' | 'OVERDUE' | 'COMPLETED' | 'REJECTED' | 'CANCELLED'
 /** One machine's place in its booking. */
 export type ItemStatus = 'PENDING' | 'RESERVED' | 'ON_SITE' | 'RETURNED' | 'CANCELLED'
+export type BreakdownCategory = 'MECHANICAL_HYDRAULIC' | 'ELECTRICAL' | 'OPERATOR_SITE_DAMAGE' | 'ROUTINE_SERVICE'
 export type FleetCategory = 'LIGHT_COMMERCIAL' | 'MEDIUM_CARGO' | 'HEAVY_HAULAGE' | 'EARTHMOVING' | 'HEAVY_EXCAVATION'
 export type MeterUnit = 'HOURS' | 'KM'
 export type StaffRole = 'ADMIN' | 'OPERATIONS' | 'FINANCE'
@@ -42,6 +43,22 @@ export interface LimitedBooking extends TrackedBase {
   access: 'limited'
   machines: { name: string; category: FleetCategory }[]
 }
+export interface NextPayment {
+  amountKes: number
+  dueDate: string
+  late: boolean
+}
+interface Breakdown {
+  id: string
+  category: BreakdownCategory
+  reportedAt: string
+  /** Null while it is open. */
+  resolvedAt: string | null
+  downtimeDays: number | null
+  daysAdded: number
+  creditKes: number
+  transportKes: number
+}
 export interface TrackedMachine {
   id: string
   name: string
@@ -56,6 +73,12 @@ export interface TrackedMachine {
   /** Still on site after its end date. */
   overdue: boolean
   returnedAt: string | null
+  /** The day the next unpaid month starts. Only while it is on site. */
+  paidThroughDate: string | null
+  paidMonths: number
+  breakdowns: Breakdown[]
+  /** Machines it replaced during this lease, first one first. */
+  earlierUnits: { name: string; registrationOrAssetCode: string; from: string; to: string }[]
   monthlyRate: number
   mobilizationFee: number | null
   startMeterReading: number | null
@@ -70,9 +93,10 @@ export interface FullBooking extends TrackedBase {
   quotedAt: string | null
   holdExpiresAt: string | null
   closureReason: string | null
-  quote: { rental: number; mobilization: number; vatAmount: number | null; total: number; upfrontDue: number } | null
+  quote: { rental: number; mobilization: number; credits: number; replacementTransport: number; vatAmount: number | null; total: number; upfrontDue: number } | null
   amountPaid: number
   payments: { reference: string; amountKes: number; date: string }[]
+  nextPayment: NextPayment | null
   paymentInstructions: PaymentInstructions | null
   terms: Terms
   termsAcceptedAt: string | null
@@ -118,8 +142,13 @@ interface BookingItemBase {
   activatedAt: string | null
   endDate: string | null
   returnedAt: string | null
+  paidThroughDate: string | null
   monthlyRateSnapshot: number
   mobilizationFee: number | null
+}
+export interface BreakdownLog extends Breakdown {
+  lessorFault: boolean
+  notes: string
 }
 export interface BookingRow {
   id: string
@@ -132,7 +161,7 @@ export interface BookingRow {
   totalQuoteAmount: number | null
   amountPaid: number | null
   createdAt: string
-  items: (BookingItemBase & { fleetItem: Pick<FleetItem, 'id' | 'name' | 'registrationOrAssetCode' | 'category'> })[]
+  items: (BookingItemBase & { fleetItem: Pick<FleetItem, 'id' | 'name' | 'registrationOrAssetCode' | 'category'>; breakdowns: Pick<BreakdownLog, 'reportedAt' | 'lessorFault'>[] })[]
 }
 export interface BookingList {
   items: BookingRow[]
@@ -165,6 +194,9 @@ export interface BookingItem extends BookingItemBase {
   dispatchCondition: Condition | null
   returnCondition: Condition | null
   overdue: boolean
+  paidMonths: number
+  breakdowns: BreakdownLog[]
+  swaps: { id: string; onSiteFrom: string; onSiteTo: string; fleetItem: FleetItem }[]
   /** Another booking that has this machine, while this one is still waiting for approval. */
   lockedBy: { id: string; referenceCode: string; status: BookingStatus } | null
 }
@@ -182,8 +214,18 @@ export interface BookingDetail extends Omit<BookingRow, 'items'> {
   payments: { id: string; method: string; mpesaOrBankRef: string; amountKes: number; createdAt: string; verifiedBy: { name: string } | null }[]
   auditLogs: AuditEntry[]
   upfrontDue: number
+  adjustments: { credits: number; replacementTransport: number }
+  nextPayment: NextPayment | null
   /** Machines were swapped or removed after the quote went out. */
   changedSinceQuote: boolean
   trackingKey: string
   nextStatuses: BookingStatus[]
+}
+
+export interface Agreement {
+  /** The version new clients accept now. */
+  live: string
+  newest: Terms
+  isDraft: boolean
+  questions: string[]
 }

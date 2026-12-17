@@ -1,11 +1,12 @@
 import { Router } from 'express'
 import { rateLimit } from 'express-rate-limit'
-import { isLate, LOCKING_ITEM_STATUSES, PAYABLE_STATUSES, withItems } from '../lib/booking-state-machine'
+import { nextPayment, paidThrough } from '../lib/billing'
+import { isLate, loadBooking, LOCKING_ITEM_STATUSES, PAYABLE_STATUSES, withItems } from '../lib/booking-state-machine'
 import { conflict, HttpError, notFound } from '../lib/errors'
 import { inBackground, notifyClient, notifyStaff } from '../lib/notifications'
 import { normalizeKenyanPhone } from '../lib/phone'
 import { paymentInstructions } from '../lib/payment-instructions'
-import { calculateQuote, liveItems, upfrontDue } from '../lib/pricing'
+import { adjustments, calculateQuote, liveItems, upfrontDue } from '../lib/pricing'
 import { prisma } from '../lib/prisma'
 import { nextReferenceCode } from '../lib/reference'
 import { CURRENT_TERMS_VERSION, currentTerms, termsByVersion } from '../lib/terms'
@@ -61,7 +62,7 @@ router.post('/', submitLimiter, async (req, res) => {
         Object.fromEntries(gone.map((index) => [`items.${index}.fleetItemId`, 'Just reserved by someone else.'])),
       )
     }
-    const created = await tx.booking.create({
+    const { id } = await tx.booking.create({
       data: {
         ...client,
         referenceCode: await nextReferenceCode(tx),
@@ -70,12 +71,11 @@ router.post('/', submitLimiter, async (req, res) => {
         termsVersion,
         items: { createMany: { data: items.map((i, position) => ({ ...i, position, monthlyRateSnapshot: units.get(i.fleetItemId)!.monthlyRateKes })) } },
       },
-      include: withItems,
     })
     await tx.auditLog.create({
-      data: { bookingId: created.id, action: 'REQUEST_RECEIVED', newStatus: 'PENDING_REVIEW', metadata: { termsVersion, units: found.map((u) => `${u.name} (${u.registrationOrAssetCode})`) } },
+      data: { bookingId: id, action: 'REQUEST_RECEIVED', newStatus: 'PENDING_REVIEW', metadata: { termsVersion, units: found.map((u) => `${u.name} (${u.registrationOrAssetCode})`) } },
     })
-    return created
+    return (await loadBooking(tx, id))!
   })
   inBackground(notifyClient('PENDING_REVIEW', booking))
   inBackground(notifyStaff('NEW_REQUEST', booking))
@@ -118,6 +118,11 @@ router.get('/:referenceCode', lookupLimiter, async (req, res) => {
       endDate: i.endDate,
       overdue: isLate(i, now),
       returnedAt: i.returnedAt,
+      paidThroughDate: i.itemStatus === 'ON_SITE' ? i.paidThroughDate : null,
+      paidMonths: paidThrough(b, i).months,
+      // Staff notes stay with staff.
+      breakdowns: i.breakdowns.map(({ id, category, reportedAt, resolvedAt, downtimeDays, daysAdded, creditKes, transportKes }) => ({ id, category, reportedAt, resolvedAt, downtimeDays, daysAdded, creditKes, transportKes })),
+      earlierUnits: i.swaps.map((s) => ({ name: s.fleetItem.name, registrationOrAssetCode: s.fleetItem.registrationOrAssetCode, from: s.onSiteFrom, to: s.onSiteTo })),
       monthlyRate: i.monthlyRateSnapshot,
       mobilizationFee: i.mobilizationFee,
       startMeterReading: i.startMeterReading,
@@ -129,8 +134,9 @@ router.get('/:referenceCode', lookupLimiter, async (req, res) => {
     quotedAt: b.quotedAt,
     holdExpiresAt: b.status === 'APPROVED' ? b.holdExpiresAt : null,
     closureReason: b.closureReason,
-    quote: b.totalQuoteAmount === null ? null : { rental, mobilization, vatAmount: b.vatAmount, total: b.totalQuoteAmount, upfrontDue: upfrontDue(b) },
+    quote: b.totalQuoteAmount === null ? null : { rental, mobilization, ...adjustments(items), vatAmount: b.vatAmount, total: b.totalQuoteAmount, upfrontDue: upfrontDue(b) },
     amountPaid: b.amountPaid ?? 0,
+    nextPayment: b.status === 'ACTIVE' || b.status === 'OVERDUE' ? nextPayment(b, now) : null,
     payments: b.payments.map((p) => ({ reference: p.mpesaOrBankRef, amountKes: p.amountKes, date: p.createdAt })),
     paymentInstructions: payable ? paymentInstructions(b.referenceCode) : null,
     terms: termsByVersion(b.termsVersion),

@@ -92,9 +92,9 @@ const FLEET: Prisma.FleetItemCreateInput[] = [
 
 /** Removes the test unit KVF 20345. If a booking refers to it, the history is kept and the unit is hidden instead. */
 async function removeTestUnit() {
-  const unit = await prisma.fleetItem.findUnique({ where: { registrationOrAssetCode: 'KVF 20345' }, include: { _count: { select: { bookingItems: true } } } })
+  const unit = await prisma.fleetItem.findUnique({ where: { registrationOrAssetCode: 'KVF 20345' }, include: { _count: { select: { bookingItems: true, swaps: true, breakdowns: true } } } })
   if (!unit) return
-  if (unit._count.bookingItems === 0) {
+  if (Object.values(unit._count).every((n) => n === 0)) {
     await prisma.fleetItem.delete({ where: { id: unit.id } })
     console.log('Fleet: removed the test unit KVF 20345.')
   } else if (!unit.isBlacklisted) {

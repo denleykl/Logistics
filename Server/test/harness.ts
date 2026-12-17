@@ -18,6 +18,7 @@ Object.assign(process.env, {
   DATABASE_URL: url,
   JWT_SECRET: 'test-secret-that-is-long-enough-000000',
   MPESA_PAYBILL: '000000',
+  TERMS_VERSION: 'DL-2026.2',
   STAFF_NOTIFICATION_EMAIL: 'ops@example.com',
   // Blank on purpose: dotenv will not overwrite them, so a real key in .env can never be used by a test.
   RESEND_API_KEY: '',

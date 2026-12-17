@@ -472,6 +472,249 @@ test('the expiry worker reminds once, flags overdue once, and retries a failed s
   assert.equal((await runLeaseExpirySweep())!.reminded, 0)
 })
 
+const detail = async (id: string) => (await app.call('GET', `/api/bookings/${id}`, undefined, admin)).body
+const sweep = async () => (await import('../src/lib/lease-expiry')).runLeaseExpirySweep()
+const dayOf = (iso: string) => new Date(new Date(iso).getTime() + 3 * 3_600_000).toISOString().slice(0, 10)
+const today = () => dayOf(new Date().toISOString())
+const daysApart = (a: string, b: string) => Math.round((Date.parse(dayOf(b)) - Date.parse(dayOf(a))) / DAY)
+/** Pretends a lease started this many days ago. */
+const backdate = async (id: string, days: number) => {
+  // Months are added in Nairobi time, as the app does.
+  await query(`UPDATE "BookingItem" SET "activatedAt" = "activatedAt" - $2 * interval '1 day', "paidThroughDate" = NULL,
+    "endDate" = "activatedAt" - $2 * interval '1 day' + interval '3 hours' + "durationMonths" * interval '1 month' - interval '3 hours' WHERE "bookingId" = $1`, [id, days])
+  const { backfillPaidThrough } = await import('../src/lib/booking-state-machine')
+  await backfillPaidThrough(id)
+}
+const fault = (over: Record<string, unknown> = {}) => ({ reportedOn: today(), category: 'MECHANICAL_HYDRAULIC', lessorFault: true, notes: 'Boom ram leaking', ...over })
+const fixed = (over: Record<string, unknown> = {}) => ({ resolvedOn: today(), lessorFault: true, ...over })
+const replacement = (fleetItemId: string, over: Record<string, unknown> = {}) => ({ ...fixed(), fleetItemId, endMeterReading: 3500, startMeterReading: 3450, fuel: 'Full', tyresOrTracks: 'Good', checklistSigned: true, ...over })
+
+test('each machine is paid through its own month, and the next payment is worked out', async () => {
+  const b = await submit([machine(await addUnit()), machine(await addUnit({ monthlyRateKes: 300_000 }))])
+  await quote(b.id)
+  await act(b.id, 'approve')
+  await act(b.id, 'payments', bank(1_100_000))
+  assert.equal((await detail(b.id)).nextPayment, null, 'nothing has a date before delivery')
+  await onItem(b.id, 'handover', handover, 0)
+  await onItem(b.id, 'handover', handover, 1)
+  let now = await detail(b.id)
+  assert.deepEqual(now.items.map((i: { paidMonths: number }) => i.paidMonths), [1, 1])
+  assert.ok(daysApart(now.items[0].activatedAt, now.items[0].paidThroughDate) >= 28)
+  assert.deepEqual([now.nextPayment.amountKes, now.nextPayment.late], [1_020_000, false], 'both months start on the same day')
+
+  await act(b.id, 'payments', bank(720_000))
+  now = await detail(b.id)
+  assert.deepEqual(now.items.map((i: { paidMonths: number }) => i.paidMonths), [2, 1])
+  assert.equal(now.nextPayment.amountKes, 300_000)
+  const full = await app.call('GET', `/api/quote/${b.ref}`, undefined, { 'x-tracking-key': b.key })
+  assert.deepEqual([full.body.nextPayment.amountKes, full.body.machines[0].paidThroughDate], [300_000, now.items[0].paidThroughDate])
+})
+
+test('the worker reminds clients of the next month, and tells staff when it is missed', async () => {
+  await sweep()
+  const b = await bookingAt('ACTIVE')
+  assert.deepEqual(await sweep(), { reminded: 0, overdue: 0, alerted: 0 })
+  await backdate(b.id, 25)
+  assert.equal((await sweep())!.reminded, 1)
+  assert.equal((await sweep())!.reminded, 0, 'once')
+  assert.deepEqual((await events(b.id)).filter((e) => e.startsWith('PAYMENT_REMINDER')), ['PAYMENT_REMINDER:email', 'PAYMENT_REMINDER:sms'])
+
+  await backdate(b.id, 10)
+  assert.deepEqual(await sweep(), { reminded: 0, overdue: 0, alerted: 1 })
+  assert.equal((await sweep())!.alerted, 0)
+  assert.equal((await detail(b.id)).nextPayment.late, true)
+  assert.equal((await detail(b.id)).status, 'ACTIVE', 'late rent is not an overdue machine')
+
+  // Paying moves the date on, and the next month is reminded about in its turn.
+  await act(b.id, 'payments', bank(720_000))
+  assert.deepEqual(await sweep(), { reminded: 0, overdue: 0, alerted: 0 })
+  await query(`UPDATE "BookingItem" SET "paidThroughDate" = now() + interval '3 days' WHERE "bookingId" = $1`, [b.id])
+  assert.equal((await sweep())!.reminded, 1)
+  // Fully paid: only the end of the lease is left to mention.
+  await act(b.id, 'payments', bank(720_000))
+  await query(`UPDATE "BookingItem" SET "paidThroughDate" = now() + interval '3 days' WHERE "bookingId" = $1`, [b.id])
+  assert.equal((await sweep())!.reminded, 0)
+})
+
+test('machines already on site before this version get their paid-through date from the worker', async () => {
+  const b = await bookingAt('ACTIVE')
+  const expected = (await detail(b.id)).items[0].paidThroughDate
+  await query(`UPDATE "BookingItem" SET "paidThroughDate" = NULL WHERE "bookingId" = $1`, [b.id])
+  await sweep()
+  assert.equal((await detail(b.id)).items[0].paidThroughDate, expected)
+})
+
+test('extending a lease moves the end date and the total, once, and clears an overdue booking', async () => {
+  const b = await bookingAt('ACTIVE')
+  const before = (await detail(b.id)).items[0]
+  const extend = (months: unknown, endDate = before.endDate) => onItem(b.id, 'extend', { months, endDate })
+  for (const bad of [0, 1.5, 37, null]) assert.equal((await extend(bad)).status, 400)
+
+  const twice = await Promise.all([extend(2), extend(2)])
+  assert.deepEqual(twice.map((r) => r.status).sort(), [200, 409], 'a double click extends once')
+  let now = await detail(b.id)
+  assert.deepEqual([now.items[0].durationMonths, now.totalQuoteAmount, now.items[0].paidMonths], [5, 720_000 * 5 + 40_000, 1])
+  assert.ok(daysApart(before.endDate, now.items[0].endDate) >= 59)
+  const [log] = await query(`SELECT metadata, "staffUserId" FROM "AuditLog" WHERE "bookingId" = $1 AND action = 'LEASE_EXTENDED'`, [b.id])
+  assert.deepEqual([(log.metadata as { months: number }).months, log.staffUserId], [2, 'adm'])
+  assert.ok((await events(b.id)).includes('LEASE_EXTENDED:sms'))
+
+  // Overdue, reminded and alerted. Extending puts it right, and the new end date is reminded about afresh.
+  await query(`UPDATE "BookingItem" SET "endDate" = now() - interval '3 days', "expiryReminderSentAt" = now() WHERE "bookingId" = $1`, [b.id])
+  await sweep()
+  now = await detail(b.id)
+  assert.equal(now.status, 'OVERDUE')
+  const saved = await extend(1, now.items[0].endDate)
+  assert.deepEqual([saved.body.status, saved.body.items[0].overdueAlertSentAt, saved.body.items[0].expiryReminderSentAt], ['ACTIVE', null, null])
+
+  const waiting = await bookingAt('PAID')
+  assert.equal((await onItem(waiting.id, 'extend', { months: 1, endDate: before.endDate })).status, 409, 'only a machine on site')
+})
+
+test('a breakdown of ours adds every lost day to the lease, and nobody is chased meanwhile', async () => {
+  const b = await bookingAt('ACTIVE')
+  await backdate(b.id, 20)
+  const before = (await detail(b.id)).items[0]
+  const ago = (days: number) => dayOf(new Date(Date.now() - days * DAY).toISOString())
+  for (const [over, field] of [[{ notes: '' }, 'notes'], [{ category: 'OTHER' }, 'category'], [{ reportedOn: ago(-1) }, 'reportedOn'], [{ reportedOn: ago(40) }, 'reportedOn'], [{ category: 'OPERATOR_SITE_DAMAGE' }, 'lessorFault']] as const) {
+    assert.ok((await onItem(b.id, 'breakdown', fault(over))).body.fields?.[field], field)
+  }
+  assert.equal((await onItem(b.id, 'breakdown/resolve', fixed())).body.code, 'NO_BREAKDOWN')
+  assert.equal((await onItem(b.id, 'breakdown', fault({ reportedOn: ago(4) }))).status, 200)
+  assert.equal((await onItem(b.id, 'breakdown', fault())).body.code, 'BREAKDOWN_OPEN')
+  assert.equal((await onItem(b.id, 'return', back)).body.code, 'BREAKDOWN_OPEN', 'what the client is owed is settled first')
+
+  // Payment falls due and the lease runs out while the machine stands still: silence.
+  await query(`UPDATE "BookingItem" SET "paidThroughDate" = now() + interval '1 day', "endDate" = now() - interval '1 hour' WHERE "bookingId" = $1`, [b.id])
+  await sweep()
+  assert.equal((await detail(b.id)).status, 'ACTIVE')
+  assert.deepEqual((await events(b.id)).filter((e) => /REMINDER|OVERDUE|LATE/.test(e)), [])
+  await query(`UPDATE "BookingItem" SET "paidThroughDate" = $2, "endDate" = $3 WHERE "bookingId" = $1`, [b.id, before.paidThroughDate, before.endDate])
+
+  assert.ok((await onItem(b.id, 'breakdown/resolve', fixed({ resolvedOn: ago(6) }))).body.fields.resolvedOn, 'cannot be fixed before it broke')
+  const done = await onItem(b.id, 'breakdown/resolve', fixed({ resolvedOn: ago(1) }))
+  const [log] = done.body.items[0].breakdowns
+  assert.deepEqual([log.downtimeDays, log.daysAdded, log.creditKes, log.resolutionAction], [3, 3, 0, 'EXTEND_END_DATE'])
+  assert.equal(daysApart(before.endDate, done.body.items[0].endDate), 3)
+  assert.equal(daysApart(before.activatedAt, done.body.items[0].paidThroughDate) - daysApart(before.activatedAt, before.paidThroughDate), 3, 'the next payment moves too')
+  assert.equal(done.body.totalQuoteAmount, 2_200_000, 'added days are free')
+  assert.deepEqual((await events(b.id)).filter((e) => e.startsWith('BREAKDOWN')).sort(), ['BREAKDOWN_REPORTED:email', 'BREAKDOWN_REPORTED:sms', 'BREAKDOWN_RESOLVED:email', 'BREAKDOWN_RESOLVED:sms'])
+
+  // Days already made up for cannot be claimed again, and a same-day repair counts as one.
+  assert.ok((await onItem(b.id, 'breakdown', fault({ reportedOn: ago(3) }))).body.fields.reportedOn)
+  await onItem(b.id, 'breakdown', fault({ notifyClient: false }))
+  const second = await onItem(b.id, 'breakdown/resolve', fixed())
+  assert.equal(second.body.items[0].breakdowns[1].downtimeDays, 1)
+  assert.equal(daysApart(before.endDate, second.body.items[0].endDate), 4)
+
+  // A later extension keeps the added days.
+  const extended = await onItem(b.id, 'extend', { months: 1, endDate: second.body.items[0].endDate })
+  assert.ok(daysApart(second.body.items[0].endDate, extended.body.items[0].endDate) >= 28)
+})
+
+test('lost days can be credited instead, and damage by the client changes nothing', async () => {
+  const b = await submit(await addUnit())
+  await quote(b.id, 40_000, { applyVat: true })
+  await act(b.id, 'approve')
+  await act(b.id, 'payments', bank(881_600))
+  await onItem(b.id, 'handover', handover)
+  await backdate(b.id, 10)
+  const before = (await detail(b.id)).items[0]
+  await onItem(b.id, 'breakdown', fault({ reportedOn: dayOf(new Date(Date.now() - 5 * DAY).toISOString()) }))
+  const credited = await onItem(b.id, 'breakdown/resolve', fixed({ compensation: 'INVOICE_CREDIT' }))
+  // 5 days at 720,000 / 30, then VAT on what is left.
+  assert.deepEqual([credited.body.items[0].breakdowns[0].creditKes, credited.body.totalQuoteAmount, credited.body.vatAmount], [120_000, 2_412_800, 332_800])
+  assert.equal(credited.body.items[0].endDate, before.endDate)
+  assert.equal((await detail(b.id)).nextPayment.amountKes, (720_000 - 120_000) * 1.16, 'the credit comes off the next month')
+
+  await onItem(b.id, 'breakdown', fault({ category: 'OPERATOR_SITE_DAMAGE', lessorFault: false }))
+  const damage = await onItem(b.id, 'breakdown/resolve', fixed({ lessorFault: false, compensation: 'INVOICE_CREDIT' }))
+  const log = damage.body.items[0].breakdowns[1]
+  assert.deepEqual([log.resolutionAction, log.daysAdded, log.creditKes, damage.body.totalQuoteAmount, damage.body.items[0].endDate], ['NO_CREDIT', 0, 0, 2_412_800, before.endDate])
+
+  const full = await app.call('GET', `/api/quote/${b.ref}`, undefined, { 'x-tracking-key': b.key })
+  assert.deepEqual([full.body.quote.credits, full.body.machines[0].breakdowns.length], [120_000, 2])
+  assert.ok(!JSON.stringify(full.body).includes('Boom ram leaking'), 'staff notes stay with staff')
+})
+
+test('a broken machine is replaced in the middle of a lease without losing its history', async () => {
+  const [first, spare, third] = [await addUnit(), await addUnit({ monthlyRateKes: 900_000, currentMeterReading: 3400 }), await addUnit()]
+  const b = await bookingAt('ACTIVE', first)
+  await backdate(b.id, 10)
+  const before = (await detail(b.id)).items[0]
+  assert.equal((await onItem(b.id, 'breakdown/replace', replacement(spare))).body.code, 'NO_BREAKDOWN')
+  await onItem(b.id, 'breakdown', fault({ reportedOn: dayOf(new Date(Date.now() - 2 * DAY).toISOString()) }))
+
+  const held = await addUnit()
+  await bookingAt('APPROVED', held)
+  for (const [unit, over, code] of [[held, {}, 'UNIT_LOCKED'], [await addUnit({ category: 'HEAVY_HAULAGE' }), {}, 'WRONG_TYPE'], [first, {}, 'ALREADY_LISTED'], [spare, { endMeterReading: 10 }, 'METER_BACKWARDS'], [spare, { startMeterReading: 10 }, 'METER_BACKWARDS'], [spare, { checklistSigned: false }, 'INVALID']] as const) {
+    assert.equal((await onItem(b.id, 'breakdown/replace', replacement(unit, over))).body.code, code)
+  }
+  assert.equal((await detail(b.id)).items[0].breakdowns[0].resolvedAt, null, 'a refused swap leaves the breakdown open')
+
+  const done = await onItem(b.id, 'breakdown/replace', replacement(spare))
+  assert.equal(done.status, 200, JSON.stringify(done.body))
+  const [now] = done.body.items
+  assert.deepEqual([now.id, now.fleetItemId, now.monthlyRateSnapshot, now.startMeterReading, now.dispatchCondition.fuel, now.itemStatus], [before.id, spare, 720_000, 3450, 'Full', 'ON_SITE'])
+  assert.deepEqual([now.breakdowns[0].resolutionAction, now.breakdowns[0].daysAdded, daysApart(before.endDate, now.endDate)], ['UNIT_SWAPPED', 2, 2])
+  assert.deepEqual([now.swaps[0].fleetItemId, now.swaps[0].onSiteFrom, now.swaps[0].startMeterReading, now.swaps[0].endMeterReading, now.swaps[0].dispatchCondition.notes], [first, before.activatedAt, 3421.5, 3500, 'Light scratches on bucket'])
+  assert.deepEqual([await availability(first), await availability(spare)], ['HIDDEN', 'LEASED'])
+  const [old] = await query('SELECT "blacklistReason", "currentMeterReading" FROM "FleetItem" WHERE id = $1', [first])
+  assert.deepEqual(old, { blacklistReason: 'Boom ram leaking', currentMeterReading: 3500 })
+  assert.ok((await events(b.id)).includes('UNIT_REPLACED:sms'))
+  // The first machine is repaired and can work elsewhere at once.
+  await app.call('POST', `/api/fleet/${first}/clear`, {}, admin)
+  await bookingAt('APPROVED', first)
+
+  // Broken again, by the client this time: they pay the transport, and the history keeps both earlier units.
+  await onItem(b.id, 'breakdown', fault({ category: 'OPERATOR_SITE_DAMAGE', lessorFault: false, notes: 'Rolled into a trench' }))
+  const again = await onItem(b.id, 'breakdown/replace', replacement(third, { lessorFault: false, transportKes: 35_000 }))
+  assert.deepEqual([again.body.totalQuoteAmount, again.body.items[0].swaps.map((s: { fleetItemId: string }) => s.fleetItemId), again.body.items[0].endDate], [2_235_000, [first, spare], now.endDate])
+  assert.equal(again.body.items[0].swaps[1].onSiteFrom, again.body.items[0].swaps[0].onSiteTo)
+  assert.equal((await detail(b.id)).nextPayment.amountKes, 35_000)
+
+  const full = await app.call('GET', `/api/quote/${b.ref}`, undefined, { 'x-tracking-key': b.key })
+  assert.equal(full.body.machines[0].earlierUnits.length, 2)
+  assert.equal((await onItem(b.id, 'return', back)).body.status, 'COMPLETED')
+  assert.equal(await availability(third), 'AVAILABLE')
+})
+
+test('two broken machines cannot both be replaced by the same spare', async () => {
+  const spare = await addUnit()
+  const broken = [await bookingAt('ACTIVE'), await bookingAt('ACTIVE'), await bookingAt('ACTIVE')]
+  for (const b of broken) await onItem(b.id, 'breakdown', fault())
+  const buyer = await bookingAt('QUOTED', spare)
+  const results = await Promise.all([...broken.map((b) => onItem(b.id, 'breakdown/replace', replacement(spare))), act(buyer.id, 'approve')])
+  assert.deepEqual(results.map((r) => r.status).sort(), [200, 409, 409, 409])
+  assert.equal((await query(`SELECT 1 FROM "BookingItem" WHERE "fleetItemId" = $1 AND "itemStatus" IN ('RESERVED', 'ON_SITE')`, [spare])).length, 1)
+})
+
+test('the draft agreement stays with staff until it is switched on', async () => {
+  assert.equal((await app.call('GET', '/api/quote/terms')).body.version, 'DL-2026.2')
+  assert.equal((await app.call('GET', '/api/terms')).status, 401)
+  const draft = (await app.call('GET', '/api/terms', undefined, operations)).body
+  assert.deepEqual([draft.live, draft.newest.version, draft.isDraft], ['DL-2026.2', 'DL-2026.3', true])
+  const text = JSON.stringify(draft.newest)
+  for (const topic of [/one thirtieth/, /replace a broken machine/, /Downtime is counted in whole days/, /250-hour/, /extend the lease/]) assert.match(text, topic)
+  assert.ok(!/undefined|null/.test(text))
+  assert.equal((await app.call('POST', '/api/quote', request(await addUnit(), { termsVersion: 'DL-2026.3' }))).body.code, 'TERMS_OUTDATED')
+})
+
+test('a stuck database gives a clear answer, and the API recovers by itself', async () => {
+  const { Client } = await import('pg')
+  const blocker = new Client({ connectionString: process.env.TEST_DATABASE_URL })
+  await blocker.connect()
+  await blocker.query('BEGIN; LOCK TABLE "FleetItem" IN ACCESS EXCLUSIVE MODE')
+  try {
+    const res = await app.call('GET', '/api/quote/fleet')
+    assert.deepEqual([res.status, res.body.code], [503, 'DATABASE_SLOW'])
+  } finally {
+    await blocker.query('ROLLBACK')
+    await blocker.end()
+  }
+  assert.equal((await app.call('GET', '/api/quote/fleet')).status, 200)
+})
+
 test('client text is escaped in emails', async () => {
   const { renderHtml } = await import('../src/lib/notifications')
   const html = renderHtml({ subject: 's', heading: '<script>alert(1)</script>', intro: ['"Kamau" & Sons'], rows: [['<b>', '<img src=x>']], sms: '' })
@@ -489,9 +732,15 @@ test('every SMS uses the cheap character set and fits in two segments', async ()
   for (const { id } of [await bookingAt('ACTIVE'), several]) {
     const booking = await prisma.booking.findUniqueOrThrow({ where: { id }, include: withItems })
     const last = booking.items.slice(-1)
-    for (const event of ['PENDING_REVIEW', 'QUOTED', 'APPROVED', 'PAID', 'PAYMENT_RECEIVED', 'ACTIVE', 'EXPIRY_REMINDER', 'COMPLETED', 'REJECTED', 'CANCELLED', 'MACHINE_RETURNED', 'MACHINE_REMOVED'] as const) {
-      const aboutOne = ['ACTIVE', 'MACHINE_RETURNED', 'MACHINE_REMOVED'].includes(event)
-      const message = clientMessage(event, booking, { receipt: { reference: 'SGH8K92LMN', amountKes: 250_000, outcome: 'PARTIAL' }, ...(aboutOne ? { items: last, reason: 'Not needed' } : {}) })
+    const breakdowns = [
+      { daysAdded: 12, creditKes: 0, transportKes: 0 }, { daysAdded: 0, creditKes: 1_250_000, transportKes: 0 }, { daysAdded: 0, creditKes: 0, transportKes: 125_000 }, { daysAdded: 0, creditKes: 0, transportKes: 0 },
+    ].map((log) => ({ ...log, id: 'log', downtimeDays: 12, category: 'ELECTRICAL' }) as never)
+    for (const item of last) Object.assign(item, { paidThroughDate: new Date(), endDate: new Date(), swaps: [{ breakdownId: 'log', fleetItem: item.fleetItem }] })
+    const events = ['PENDING_REVIEW', 'QUOTED', 'APPROVED', 'PAID', 'PAYMENT_RECEIVED', 'ACTIVE', 'EXPIRY_REMINDER', 'COMPLETED', 'REJECTED', 'CANCELLED', 'MACHINE_RETURNED', 'MACHINE_REMOVED', 'PAYMENT_REMINDER', 'LEASE_EXTENDED', 'BREAKDOWN_REPORTED'] as const
+    const cases = [...events.map((event) => ({ event, breakdown: undefined })), ...breakdowns.flatMap((breakdown) => [{ event: 'BREAKDOWN_RESOLVED' as const, breakdown }, { event: 'UNIT_REPLACED' as const, breakdown }])]
+    for (const { event, breakdown } of cases) {
+      const aboutOne = ['ACTIVE', 'MACHINE_RETURNED', 'MACHINE_REMOVED', 'PAYMENT_REMINDER', 'LEASE_EXTENDED', 'BREAKDOWN_REPORTED', 'BREAKDOWN_RESOLVED', 'UNIT_REPLACED'].includes(event)
+      const message = clientMessage(event, booking, { receipt: { reference: 'SGH8K92LMN', amountKes: 250_000, outcome: 'PARTIAL' }, months: 12, breakdown, ...(aboutOne ? { items: last, reason: 'Not needed' } : {}) })
       assert.match(message.sms, /^[A-Za-z0-9 .,:;?!&()'"%+\-*=/@#_\n]+$/, `${event}: ${message.sms}`)
       assert.ok(message.sms.length <= 306, `${event} is ${message.sms.length} characters`)
       assert.ok(!/undefined|null|NaN/.test(JSON.stringify(message)), `${event}: ${JSON.stringify(message)}`)

@@ -8,6 +8,7 @@ function networkCode(error: unknown, depth = 0): string | null {
   if (!error || typeof error !== 'object' || depth > 5) return null
   const e = error as { code?: unknown; cause?: unknown; errors?: unknown[]; message?: string }
   if (typeof e.code === 'string' && /^(ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|ECONNRESET|ENETUNREACH|EHOSTUNREACH|P1000|P1001|P1002|P1017)$/.test(e.code)) return e.code
+  if (/query read timeout|canceling statement due to/i.test(e.message ?? '')) return 'DB_SLOW'
   if (/connection terminated|timeout exceeded when trying to connect|can't reach database/i.test(e.message ?? '')) return 'DB_TIMEOUT'
   return networkCode(e.cause, depth + 1) ?? networkCode(e.errors?.[0], depth + 1)
 }
@@ -32,7 +33,11 @@ export function describeError(error: unknown): DescribedError {
       return { status: 503, body: { error: 'The database is missing a table or column this version needs. Run `npm run db:doctor` in Server/.', code: 'SCHEMA_OUT_OF_DATE' }, log: true }
     }
   }
-  if (networkCode(error)) {
+  const code = networkCode(error)
+  if (code === 'DB_SLOW') {
+    return { status: 503, body: { error: 'The database did not answer in time. It may be locked by an update that is still running. Try again in a minute.', code: 'DATABASE_SLOW' }, log: true }
+  }
+  if (code) {
     return { status: 503, body: { error: 'The API is running but cannot reach the database. Check DATABASE_URL in Server/.env.', code: 'DATABASE_UNREACHABLE' }, log: true }
   }
   // Malformed JSON, oversized bodies and similar, raised by express.json().

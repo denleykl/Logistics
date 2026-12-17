@@ -430,7 +430,18 @@
   size: A4;
   margin: 14mm 15mm;
 }
+/* Every printed page of a draft agreement says so, in case the pages are separated. */
+@page draft {
+  @bottom-center {
+    content: 'DRAFT for advocate review. Not in force.';
+    color: #b3231a;
+    font: 700 9pt Arial, sans-serif;
+  }
+}
 @media print {
+  .draft-pages {
+    page: draft;
+  }
   body {
     background: none;
   }

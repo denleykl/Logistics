@@ -1,4 +1,4 @@
-import type { BookingStatus, FleetCategory, MeterUnit } from './types'
+import type { BookingStatus, BreakdownCategory, FleetCategory, MeterUnit } from './types'
 
 const number = new Intl.NumberFormat('en-KE', { maximumFractionDigits: 1 })
 const TIME_ZONE = 'Africa/Nairobi'
@@ -26,6 +26,17 @@ export const isoDay = (value: Date | string) => new Date(value).toLocaleDateStri
 export function clientNames({ clientName, companyName }: { clientName: string; companyName: string }): { main: string; contact: string | null } {
   const normal = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase()
   return { main: companyName, contact: normal(clientName) === normal(companyName) ? null : clientName }
+}
+
+export const days = (n: number) => `${n} ${n === 1 ? 'day' : 'days'}`
+/** Calendar days in Nairobi from one moment to another. Lost days are counted this way, and never as less than 1. */
+export const daysBetween = (from: Date | string, to: Date | string) => Math.round((Date.parse(isoDay(to)) - Date.parse(isoDay(from))) / 86_400_000)
+
+export const BREAKDOWNS: Record<BreakdownCategory, string> = {
+  MECHANICAL_HYDRAULIC: 'Mechanical or hydraulic',
+  ELECTRICAL: 'Electrical',
+  OPERATOR_SITE_DAMAGE: 'Operator or site damage',
+  ROUTINE_SERVICE: 'Routine service',
 }
 
 export const CATEGORIES: Record<FleetCategory, string> = {

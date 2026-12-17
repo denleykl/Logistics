@@ -1,6 +1,7 @@
 import { business } from '@/lib/business'
 import { date, dateTime, kes, months } from '@/lib/format'
 import type { FullBooking, TrackedMachine } from '@/lib/types'
+import { breakdownText } from './breakdownText'
 import Wordmark from './Wordmark'
 
 /** What the printed page is, judged from how far the booking has got. */
@@ -20,6 +21,10 @@ export default function BookingDocument({ booking: b }: { booking: FullBooking }
   const balance = quote ? quote.total - b.amountPaid : 0
   const dueNow = quote ? Math.max(0, quote.upfrontDue - b.amountPaid) : 0
   const closed = b.status === 'REJECTED' || b.status === 'CANCELLED'
+  const changes = b.machines.flatMap((m) => [
+    ...m.earlierUnits.map((u) => ({ key: `${m.id}-${u.to}`, at: u.to, text: `${m.registrationOrAssetCode}: in place of ${u.name}, ${u.registrationOrAssetCode}, on site ${date(u.from)} to ${date(u.to)}` })),
+    ...m.breakdowns.map((log) => ({ key: log.id, at: log.reportedAt, text: `${m.registrationOrAssetCode}: ${breakdownText(log)}` })),
+  ]).sort((x, y) => x.at.localeCompare(y.at))
   const showPayment = pay && (pay.mpesa || pay.bank) && balance > 0
   return (
     <article className="print-document tabular hidden print:block">
@@ -48,7 +53,7 @@ export default function BookingDocument({ booking: b }: { booking: FullBooking }
           {b.machines.map((m) => (
             <tr key={m.id}>
               <td><span className="font-semibold">{m.name}</span><br />{m.registrationOrAssetCode}</td>
-              <td>{dates(m)}</td>
+              <td>{dates(m)}{m.paidThroughDate && <><br /><span className="text-muted">{m.paidMonths >= m.durationMonths ? 'Fully paid' : `Paid through ${date(m.paidThroughDate)}`}</span></>}</td>
               <td>{kes(m.monthlyRate)}</td>
               <td>{kes(m.monthlyRate * m.durationMonths)}<br /><span className="text-muted">{months(m.durationMonths)}</span></td>
               <td>{m.mobilizationFee === null ? 'To be confirmed' : kes(m.mobilizationFee)}</td>
@@ -61,12 +66,22 @@ export default function BookingDocument({ booking: b }: { booking: FullBooking }
         <dl className="print-totals">
           <div><dt>Rental</dt><dd>{kes(quote.rental)}</dd></div>
           <div><dt>Transport to site (mobilization)</dt><dd>{kes(quote.mobilization)}</dd></div>
+          {quote.replacementTransport > 0 && <div><dt>Transport for a replacement machine</dt><dd>{kes(quote.replacementTransport)}</dd></div>}
+          {quote.credits > 0 && <div><dt>Credit for days lost to breakdowns</dt><dd>−{'\u00a0'}{kes(quote.credits)}</dd></div>}
           {quote.vatAmount !== null && <div><dt>VAT (16%)</dt><dd>{kes(quote.vatAmount)}</dd></div>}
           <div className="strong"><dt>Total</dt><dd>{kes(quote.total)}</dd></div>
-          {b.payments.map((p) => <div key={p.reference}><dt>Received {date(p.date)}, {p.reference}</dt><dd>− {kes(p.amountKes)}</dd></div>)}
+          {b.payments.map((p) => <div key={p.reference}><dt>Received {date(p.date)}, {p.reference}</dt><dd>−{'\u00a0'}{kes(p.amountKes)}</dd></div>)}
           {b.payments.length > 0 && <div className="strong"><dt>{balance < 0 ? 'Paid above the total' : 'Balance'}</dt><dd>{kes(Math.abs(balance))}</dd></div>}
-          {dueNow > 0 && !closed && <div><dt>Due before delivery (first month + transport)</dt><dd>{kes(dueNow)}</dd></div>}
+          {b.nextPayment && <div><dt>{b.nextPayment.late ? 'Due since' : 'Next payment, due by'} {date(b.nextPayment.dueDate)}</dt><dd>{kes(b.nextPayment.amountKes)}</dd></div>}
+          {dueNow > 0 && !b.nextPayment && !closed && <div><dt>Due before delivery (first month + transport)</dt><dd>{kes(dueNow)}</dd></div>}
         </dl>
+      )}
+
+      {changes.length > 0 && (
+        <section className="mt-7">
+          <h2 className="font-bold">Breakdowns and replacements</h2>
+          {changes.map((c) => <p key={c.key}>{c.text}</p>)}
+        </section>
       )}
 
       {showPayment && (

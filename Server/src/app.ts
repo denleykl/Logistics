@@ -2,6 +2,7 @@ import cors from 'cors'
 import express from 'express'
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit'
 import { config } from './config'
+import { withItems } from './lib/booking-state-machine'
 import { prisma } from './lib/prisma'
 import { describeError, errorHandler } from './middleware/errors'
 import authRoutes from './routes/auth'
@@ -9,6 +10,7 @@ import bookingRoutes from './routes/bookings'
 import fleetRoutes from './routes/fleet'
 import inquiryRoutes from './routes/inquiries'
 import quoteRoutes from './routes/quote'
+import termsRoutes from './routes/terms'
 
 const loginLimit = (limit: number, key?: 'email') =>
   rateLimit({
@@ -36,7 +38,7 @@ export function createApp() {
   /** The database is reachable and has the columns this version needs. */
   app.get('/health/ready', async (_req, res) => {
     try {
-      await prisma.booking.findFirst({ include: { items: true } })
+      await prisma.booking.findFirst({ include: withItems })
       await prisma.fleetItem.findFirst()
       res.json({ ok: true })
     } catch (error) {
@@ -52,6 +54,7 @@ export function createApp() {
   app.use('/api/bookings', bookingRoutes)
   app.use('/api/fleet', fleetRoutes)
   app.use('/api/inquiries', inquiryRoutes)
+  app.use('/api/terms', termsRoutes)
 
   app.use((_req, res) => {
     res.status(404).json({ error: 'No such endpoint.', code: 'NOT_FOUND' })

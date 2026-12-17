@@ -4,13 +4,14 @@ import { useId, useState, type FormEvent, type ReactNode } from 'react'
 import { DialogFooter } from '@/components/ui/Dialog'
 import Field from '@/components/ui/Field'
 import Notice from '@/components/ui/Notice'
-import { kes, meter, months } from '@/lib/format'
+import { BREAKDOWNS, date, days, daysBetween, isoDay, kes, meter, months } from '@/lib/format'
 import { previewQuote } from '@/lib/pricing'
 import { staffSend } from '@/lib/request'
-import type { BookingDetail, BookingItem, Condition } from '@/lib/types'
+import type { BookingDetail, BookingItem, BreakdownCategory, Condition, MeterUnit } from '@/lib/types'
 import MachineRow from './MachineRow'
 import { useSession } from './StaffShell'
 import { parseNumber, useAction } from './useAction'
+import { useFreeMachines } from './useFreeMachines'
 
 interface FormProps {
   booking: BookingDetail
@@ -166,13 +167,11 @@ export function ApproveForm({ booking: b, now, onOpen, onDone, onRevise, seconda
   )
 }
 
-/** What the client still has to pay before delivery, or the next month for the machines at work. */
-function nextPayment(b: BookingDetail) {
+/** What to expect next: the rest of the upfront amount, or the months now due. */
+function nextAmount(b: BookingDetail) {
   const paid = b.amountPaid ?? 0
   if (b.status === 'APPROVED') return Math.max(0, b.upfrontDue - paid)
-  const month = b.items.filter((i) => i.itemStatus === 'ON_SITE').reduce((sum, i) => sum + i.monthlyRateSnapshot, 0)
-  const balance = Math.max(0, (b.totalQuoteAmount ?? 0) - paid)
-  return month ? Math.min(month, balance) : balance
+  return b.nextPayment?.amountKes ?? Math.max(0, (b.totalQuoteAmount ?? 0) - paid)
 }
 
 export function PaymentForm({ booking: b, onDone, secondary }: PrimaryProps) {
@@ -180,7 +179,7 @@ export function PaymentForm({ booking: b, onDone, secondary }: PrimaryProps) {
   const action = useAction()
   const { fieldErrors } = action
   const upfront = b.status === 'APPROVED'
-  const outstanding = nextPayment(b)
+  const outstanding = nextAmount(b)
   const [method, setMethod] = useState('BANK_EFT_RTGS')
   const [reference, setReference] = useState('')
   const [amount, setAmount] = useState(outstanding ? commas(outstanding) : '')
@@ -198,7 +197,7 @@ export function PaymentForm({ booking: b, onDone, secondary }: PrimaryProps) {
       await staffSend(`bookings/${b.id}/payments`, 'POST', { method, reference, amountKes: parseNumber(amount) })
       await onDone()
     }}>
-      <p className="text-[0.9375rem] text-muted">{upfront ? <>Still needed before dispatch: <strong className="tabular text-ink">{kes(outstanding)}</strong>. Part payments can go in one at a time.</> : 'For month 2 onwards. The lease status does not change.'} Check the company statement first.</p>
+      <p className="text-[0.9375rem] text-muted">{upfront ? <>Still needed before dispatch: <strong className="tabular text-ink">{kes(outstanding)}</strong>. Part payments can go in one at a time.</> : 'It pays off the oldest month due first, across all machines on this booking.'} Check the company statement first.</p>
       <div className="grid gap-4 sm:grid-cols-3">
         <Field label="Method" error={fieldErrors.method}>
           <select value={method} onChange={(e) => setMethod(e.target.value)}><option value="BANK_EFT_RTGS">Bank EFT / RTGS</option><option value="MPESA_PAYBILL">M-Pesa Paybill</option></select>
@@ -220,15 +219,15 @@ function OptionalNote({ label, add, value, onChange, error }: { label: string; a
 const select = (options: string[]) => [<option key="" value="">Choose…</option>, ...options.map((o) => <option key={o}>{o}</option>)]
 
 /** Meter, fuel, tyres and hydraulics in one line. The same at delivery and at return, so the two can be compared. */
-function ConditionFields({ item, meterName, meterHint, atDelivery, value, onChange, errors }: {
-  item: BookingItem; meterName: 'startMeterReading' | 'endMeterReading'; meterHint?: string; atDelivery?: Condition | null; value: Record<string, string>; onChange: (name: string, value: string) => void; errors: Record<string, string>
+function ConditionFields({ item, meterUnit = item.fleetItem.meterUnit, meterLabel = 'Meter', meterName, meterHint, atDelivery, value, onChange, errors }: {
+  item: BookingItem; meterUnit?: MeterUnit; meterLabel?: string; meterName: 'startMeterReading' | 'endMeterReading'; meterHint?: string; atDelivery?: Condition | null; value: Record<string, string>; onChange: (name: string, value: string) => void; errors: Record<string, string>
 }) {
   const props = (name: string) => ({ value: value[name] ?? '', onChange: (e: { target: { value: string } }) => onChange(name, e.target.value) })
   const was = (before?: string) => (before ? `Was ${before.toLowerCase()}` : undefined)
   const hydraulics = !['LIGHT_COMMERCIAL', 'MEDIUM_CARGO'].includes(item.fleetItem.category)
   return (
     <div className={`grid grid-cols-2 gap-x-4 gap-y-3 ${hydraulics ? 'sm:grid-cols-4' : 'sm:grid-cols-3'}`}>
-      <Field label={item.fleetItem.meterUnit === 'HOURS' ? 'Meter (hours)' : 'Meter (km)'} hint={meterHint} error={errors[meterName]}><input inputMode="decimal" autoComplete="off" className="tabular" {...props(meterName)} /></Field>
+      <Field label={`${meterLabel} (${meterUnit === 'HOURS' ? 'hours' : 'km'})`} hint={meterHint} error={errors[meterName]}><input inputMode="decimal" autoComplete="off" className="tabular" {...props(meterName)} /></Field>
       <Field label="Fuel" hint={was(atDelivery?.fuel)} error={errors.fuel}><select {...props('fuel')}>{select(['Empty', '1/4', '1/2', '3/4', 'Full'])}</select></Field>
       <Field label="Tyres or tracks" hint={was(atDelivery?.tyresOrTracks)} error={errors.tyresOrTracks}><select {...props('tyresOrTracks')}>{select(['Good', 'Worn', 'Damaged'])}</select></Field>
       {hydraulics && <Field label="Hydraulics" hint={was(atDelivery?.hydraulics)} error={errors.hydraulics}><select {...props('hydraulics')}>{select(['Good', 'Weak', 'Leaking'])}</select></Field>}
@@ -293,33 +292,171 @@ export function ReturnForm({ booking: b, item, onDone, secondary }: MachineFormP
   )
 }
 
-/** Late machines first, then deliveries still to make, then whichever lease ends soonest. */
+/** Adds whole months at the same rate. The server moves the end date, so the exact day is shown once it is saved. */
+export function ExtendForm({ booking: b, item, onDone, secondary }: MachineFormProps) {
+  const action = useAction()
+  const [count, setCount] = useState(1)
+  const cost = previewQuote([{ monthlyRate: item.monthlyRateSnapshot, months: count, mobilizationFee: 0 }], b.vatEnabled).total
+  return (
+    <ActionForm title={`Extend the ${item.fleetItem.name}`} submit="Extend lease" busyLabel="Extending…" action={action} summary={`+ ${kes(cost)}`} secondary={secondary} onSubmit={async () => {
+      await staffSend(`bookings/${b.id}/items/${item.id}/extend`, 'POST', { months: count, endDate: item.endDate })
+      await onDone()
+    }}>
+      <div className="flex flex-wrap items-end gap-x-5 gap-y-3">
+        <Field label="Add" error={action.fieldErrors.months} className="w-36"><select value={count} onChange={(e) => setCount(Number(e.target.value))}>{Array.from({ length: 24 }, (_, n) => <option key={n} value={n + 1}>{months(n + 1)}</option>)}</select></Field>
+        <p className="tabular flex-[1_1_16rem] pb-1 text-[0.9375rem]">From {date(item.endDate)}, at {kes(item.monthlyRateSnapshot)} a month{b.vatEnabled && ' plus VAT'}. The new total is <strong>{kes((b.totalQuoteAmount ?? 0) + cost)}</strong>, and the client is told by email and SMS.</p>
+      </div>
+    </ActionForm>
+  )
+}
+
+const OWED = [<option key="yes" value="yes">Yes, our fault</option>, <option key="no" value="no">No</option>]
+
+export function BreakdownForm({ booking: b, item, onDone, secondary }: MachineFormProps) {
+  const action = useAction()
+  const { fieldErrors } = action
+  const [today] = useState(() => isoDay(new Date()))
+  const [reportedOn, setReportedOn] = useState(today)
+  const [category, setCategory] = useState<BreakdownCategory>('MECHANICAL_HYDRAULIC')
+  const [owed, setOwed] = useState('yes')
+  const [notes, setNotes] = useState('')
+  const [notifyClient, setNotifyClient] = useState(true)
+  return (
+    <ActionForm title={`Log a breakdown on the ${item.fleetItem.name}`} submit="Log breakdown" busyLabel="Logging…" action={action} secondary={secondary} onSubmit={async () => {
+      await staffSend(`bookings/${b.id}/items/${item.id}/breakdown`, 'POST', { reportedOn, category, lessorFault: owed === 'yes', notes, notifyClient })
+      await onDone()
+    }}>
+      <div className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
+        <Field label="Reported on" error={fieldErrors.reportedOn}><input type="date" max={today} min={item.activatedAt ? isoDay(item.activatedAt) : undefined} value={reportedOn} onChange={(e) => setReportedOn(e.target.value)} /></Field>
+        <Field label="Kind of problem" error={fieldErrors.category}>
+          <select value={category} onChange={(e) => {
+            const next = e.target.value as BreakdownCategory
+            setCategory(next)
+            setOwed(next === 'MECHANICAL_HYDRAULIC' || next === 'ELECTRICAL' ? 'yes' : 'no')
+          }}>{Object.entries(BREAKDOWNS).map(([value, text]) => <option key={value} value={value}>{text}</option>)}</select>
+        </Field>
+        <Field label="Make up lost days?" error={fieldErrors.lessorFault} className="col-span-2 sm:col-span-1"><select value={owed} onChange={(e) => setOwed(e.target.value)}>{OWED}</select></Field>
+      </div>
+      <Field label="What is wrong?" hint="Only staff see this." error={fieldErrors.notes}><input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Boom ram leaking" /></Field>
+      <label className="flex items-center gap-3 font-medium"><input type="checkbox" checked={notifyClient} onChange={(e) => setNotifyClient(e.target.checked)} className="size-5 shrink-0 accent-ink" />Tell the client we are working on it</label>
+    </ActionForm>
+  )
+}
+
+/** Repaired on site, or another machine takes over. Either way it says what the client gets before anything is saved. */
+export function ResolveForm({ booking: b, item, onDone, secondary }: MachineFormProps) {
+  const open = item.breakdowns.find((log) => !log.resolvedAt)!
+  const action = useAction()
+  const { fieldErrors } = action
+  const { options, loadError } = useFreeMachines(b, item)
+  const [today] = useState(() => isoDay(new Date()))
+  const [resolvedOn, setResolvedOn] = useState(today)
+  const [owed, setOwed] = useState(open.lessorFault ? 'yes' : 'no')
+  const [compensation, setCompensation] = useState('EXTEND_END_DATE')
+  const [replacing, setReplacing] = useState(false)
+  const [unitId, setUnitId] = useState('')
+  const [values, setValues] = useState<Record<string, string>>({})
+  const [checklistSigned, setChecklistSigned] = useState(false)
+  const unit = options?.find((u) => u.id === unitId)
+  const set = (name: string, value: string) => setValues((v) => ({ ...v, [name]: value }))
+
+  const lost = Math.max(1, resolvedOn ? daysBetween(open.reportedAt, resolvedOn) : 1)
+  const credit = Math.round((item.monthlyRateSnapshot / 30) * lost)
+  const choice = (on: boolean, pick: () => void, text: string) => <button type="button" aria-pressed={on} onClick={pick} className="btn btn-plain btn-sm aria-pressed:border-ink">{text}</button>
+
+  return (
+    <ActionForm title={`Close the breakdown on the ${item.fleetItem.name}`} submit={replacing ? 'Hand over replacement' : 'Close breakdown'} busyLabel="Saving…" action={action} disabled={replacing && (!unitId || !checklistSigned)} secondary={secondary} onSubmit={async () => {
+      const { endMeterReading, startMeterReading, transportKes, hydraulics, ...condition } = values
+      await staffSend(`bookings/${b.id}/items/${item.id}/breakdown/${replacing ? 'replace' : 'resolve'}`, 'POST', {
+        resolvedOn, lessorFault: owed === 'yes', compensation,
+        ...(replacing ? { ...condition, hydraulics: hydraulics || undefined, fleetItemId: unitId, endMeterReading: reading(endMeterReading), startMeterReading: reading(startMeterReading), transportKes: owed === 'no' && transportKes ? parseNumber(transportKes) : 0, checklistSigned } : {}),
+      })
+      await onDone()
+    }}>
+      <div role="group" aria-label="How was it solved?" className="flex flex-wrap gap-2">{choice(!replacing, () => setReplacing(false), 'Repaired')}{choice(replacing, () => setReplacing(true), 'Replaced with another machine')}</div>
+      <div className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
+        <Field label="Working again on" error={fieldErrors.resolvedOn}><input type="date" min={isoDay(open.reportedAt)} max={today} value={resolvedOn} onChange={(e) => setResolvedOn(e.target.value)} /></Field>
+        <Field label="Make up lost days?" error={fieldErrors.lessorFault}><select value={owed} onChange={(e) => setOwed(e.target.value)}>{OWED}</select></Field>
+        {owed === 'yes' && <Field label="How?" className="col-span-2 sm:col-span-1"><select value={compensation} onChange={(e) => setCompensation(e.target.value)}><option value="EXTEND_END_DATE">Add days to the lease</option><option value="INVOICE_CREDIT">Credit the bill</option></select></Field>}
+      </div>
+      {replacing && (
+        <div className="space-y-3 border-t border-line pt-4">
+          {loadError && <Notice tone="error">{loadError}</Notice>}
+          {options?.length === 0 ? <p>No other machine of this type is free right now.</p> : (
+            <>
+              <div className="grid gap-x-4 gap-y-3 sm:grid-cols-[1fr_11rem]">
+                <Field label="Replacement" error={fieldErrors.fleetItemId}><select value={unitId} onChange={(e) => setUnitId(e.target.value)}><option value="">{options ? 'Choose a free machine…' : 'Looking for free machines…'}</option>{options?.map((u) => <option key={u.id} value={u.id}>{u.name}, {u.registrationOrAssetCode}</option>)}</select></Field>
+                <Field label={`${item.fleetItem.registrationOrAssetCode} meter (${item.fleetItem.meterUnit === 'HOURS' ? 'hours' : 'km'})`} hint={item.startMeterReading === null ? undefined : `Was ${meter(item.startMeterReading, item.fleetItem.meterUnit)}`} error={fieldErrors.endMeterReading}><input inputMode="decimal" autoComplete="off" className="tabular" value={values.endMeterReading ?? ''} onChange={(e) => set('endMeterReading', e.target.value)} /></Field>
+              </div>
+              {unit && <ConditionFields item={item} meterUnit={unit.meterUnit} meterLabel="New meter" meterName="startMeterReading" meterHint={unit.currentMeterReading === null ? undefined : `Last ${meter(unit.currentMeterReading, unit.meterUnit)}`} value={values} onChange={set} errors={fieldErrors} />}
+              {unit && owed === 'no' && <Field label="Transport to charge the client (KES)" hint="Leave empty for none." error={fieldErrors.transportKes} className="sm:w-72"><input {...amountProps} value={values.transportKes ?? ''} onChange={(e) => set('transportKes', e.target.value)} /></Field>}
+              {unit && <label className="flex items-start gap-3 font-medium"><input type="checkbox" checked={checklistSigned} onChange={(e) => setChecklistSigned(e.target.checked)} className="mt-0.5 size-5 shrink-0 accent-ink" /><span>The client signed for the replacement on site</span></label>}
+            </>
+          )}
+        </div>
+      )}
+      <p className="tabular border-t border-line pt-3 text-[0.9375rem]">
+        {owed === 'no' ? 'The lease dates stay the same, and nothing is credited.' : <><strong>{days(lost)} lost.</strong> {compensation === 'EXTEND_END_DATE' ? `The lease runs ${days(lost)} longer, free.` : `${kes(credit)} comes off the bill${b.vatEnabled ? ', before VAT' : ''}.`}</>}
+        {replacing && ` ${item.fleetItem.registrationOrAssetCode} goes to maintenance.`} The client is told.
+      </p>
+    </ActionForm>
+  )
+}
+
+/** Late machines first, then breakdowns, then deliveries still to make, then whichever lease ends soonest. */
 function nextMachine(items: BookingItem[]): BookingItem | undefined {
   const time = (i: BookingItem) => new Date((i.itemStatus === 'ON_SITE' ? i.endDate : i.startDate) ?? 0).getTime()
   const soonest = (list: BookingItem[]) => [...list].sort((a, b) => time(a) - time(b))[0]
-  return soonest(items.filter((i) => i.overdue)) ?? soonest(items.filter((i) => i.itemStatus === 'RESERVED')) ?? soonest(items.filter((i) => i.itemStatus === 'ON_SITE'))
+  return soonest(items.filter((i) => i.overdue)) ?? soonest(items.filter(isBroken)) ?? soonest(items.filter((i) => i.itemStatus === 'RESERVED')) ?? soonest(items.filter((i) => i.itemStatus === 'ON_SITE'))
+}
+const isBroken = (item: BookingItem) => item.breakdowns.some((log) => !log.resolvedAt)
+
+const ON_SITE_FORMS = { extend: ExtendForm, breakdown: BreakdownForm, resolve: ResolveForm, return: ReturnForm }
+type OnSiteAction = keyof typeof ON_SITE_FORMS
+
+/**
+ * What can happen to a machine at work. Nothing is open while all is well. A breakdown opens the form
+ * that closes it, and a late machine opens the form that takes it back.
+ */
+function OnSiteActions(props: MachineFormProps) {
+  const { item } = props
+  const broken = isBroken(item)
+  const [action, setAction] = useState<OnSiteAction | null>(broken ? 'resolve' : item.overdue ? 'return' : null)
+  // A broken machine is settled before it is taken back.
+  const choices: [OnSiteAction, string][] = broken ? [['resolve', 'Close breakdown'], ['extend', 'Extend lease']] : [['extend', 'Extend lease'], ['breakdown', 'Log breakdown'], ['return', 'Record return']]
+  const Form = action && ON_SITE_FORMS[action]
+  return (
+    <div className="space-y-4">
+      <div role="group" aria-label={`Actions for the ${item.fleetItem.name}, ${item.fleetItem.registrationOrAssetCode}`} className="flex flex-wrap gap-2">
+        {choices.map(([id, text]) => <button key={id} type="button" aria-pressed={action === id} onClick={() => setAction(action === id ? null : id)} className="btn btn-plain btn-sm aria-pressed:border-ink aria-pressed:bg-white">{text}</button>)}
+      </div>
+      {Form && <Form key={action} {...props} />}
+    </div>
+  )
 }
 
 /** After payment each machine is delivered and returned on its own. One is open at a time, and the footer acts on that one. */
 export function FieldWork({ booking: b, now, onOpen, onDone, secondary }: PrimaryProps & RowsProps) {
   const [chosen, setChosen] = useState<string | null>(null)
   const current = b.items.find((i) => i.id === chosen && (i.itemStatus === 'RESERVED' || i.itemStatus === 'ON_SITE')) ?? nextMachine(b.items)
+  const several = b.items.length > 1
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       <ul>
         {b.items.map((item) => {
-          const todo = item.itemStatus === 'RESERVED' ? 'Hand over' : item.itemStatus === 'ON_SITE' ? 'Take back' : null
-          const selected = b.items.length > 1 && item === current
+          const todo = item.itemStatus === 'RESERVED' ? 'Hand over' : item.itemStatus === 'ON_SITE' ? 'Manage' : null
+          const selected = several && item === current
           return (
             <MachineRow key={item.id} booking={b} item={item} now={now} onOpen={onOpen} onDone={onDone} selected={selected} control={
-              todo && b.items.length > 1 && <button type="button" aria-pressed={selected} onClick={() => setChosen(item.id)} className="btn btn-plain btn-sm flex-none aria-pressed:border-ink">{todo}<span className="sr-only"> {item.fleetItem.registrationOrAssetCode}</span></button>
+              todo && several && <button type="button" aria-pressed={selected} onClick={() => setChosen(item.id)} className="btn btn-plain btn-sm flex-none aria-pressed:border-ink">{todo}<span className="sr-only"> {item.fleetItem.registrationOrAssetCode}</span></button>
             } />
           )
         })}
       </ul>
       {current && (
-        <div key={`${current.id}-${current.itemStatus}`} className="border-t border-line pt-4">
-          {current.itemStatus === 'RESERVED' ? <HandoverForm booking={b} item={current} onDone={onDone} secondary={secondary} /> : <ReturnForm booking={b} item={current} onDone={onDone} secondary={secondary} />}
+        // Starts afresh when the machine, or what happened to it, changes.
+        <div key={`${current.id}-${current.itemStatus}-${current.endDate}-${current.breakdowns.filter((log) => log.resolvedAt).length}/${current.breakdowns.length}`} className="border-t border-line pt-4">
+          {current.itemStatus === 'RESERVED' ? <HandoverForm booking={b} item={current} onDone={onDone} secondary={secondary} /> : <OnSiteActions booking={b} item={current} onDone={onDone} secondary={secondary} />}
         </div>
       )}
     </div>

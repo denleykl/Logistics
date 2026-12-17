@@ -123,6 +123,45 @@ export const returnSchema = z
   })
   .refine((v) => v.outcome === 'READY' || v.blacklistReason, { path: ['blacklistReason'], message: 'Say what needs repair or inspection.' })
 
+export const extendSchema = z.object({
+  months: z.number({ error: 'Choose how many months.' }).int('Use whole months.').min(1, 'Add at least 1 month.').max(36, 'Add 36 months at most.'),
+  /** The end date staff were looking at, so a second click cannot extend the lease again. */
+  endDate: z.iso.datetime({ error: 'Reload the booking.' }).transform((v) => new Date(v)),
+})
+
+const pastDay = z.string({ error: 'Choose a date.' }).transform((value, ctx) => {
+  const date = parseNairobiDay(value)
+  if (!date) ctx.addIssue({ code: 'custom', message: 'Choose a date.' })
+  else if (value > nairobiDay()) ctx.addIssue({ code: 'custom', message: 'This date is in the future.' })
+  else return date
+  return z.NEVER
+})
+
+export const breakdownSchema = z
+  .object({
+    reportedOn: pastDay,
+    category: z.enum(['MECHANICAL_HYDRAULIC', 'ELECTRICAL', 'OPERATOR_SITE_DAMAGE', 'ROUTINE_SERVICE'], { error: 'Choose what kind of problem it is.' }),
+    lessorFault: z.boolean({ error: 'Say whether this is our fault.' }),
+    notes: z.string({ error: 'Say what is wrong.' }).trim().min(3, 'Say what is wrong.').max(500, 'Keep this under 500 characters.'),
+    notifyClient: z.boolean().default(true),
+  })
+  .refine((v) => !(v.lessorFault && v.category === 'OPERATOR_SITE_DAMAGE'), { path: ['lessorFault'], message: 'Damage by the operator or site is not our fault. Choose another kind of problem, or change this.' })
+
+export const resolveSchema = z.object({
+  resolvedOn: pastDay,
+  lessorFault: z.boolean({ error: 'Say whether this was our fault.' }),
+  compensation: z.enum(['EXTEND_END_DATE', 'INVOICE_CREDIT']).default('EXTEND_END_DATE'),
+})
+
+export const replaceSchema = resolveSchema.extend({
+  ...condition,
+  fleetItemId: id('Choose a replacement.'),
+  endMeterReading: meterReading,
+  startMeterReading: meterReading,
+  transportKes: kes('Transport').default(0),
+  checklistSigned: z.literal(true, { error: 'Confirm that the client signed for the replacement.' }),
+})
+
 export const closeSchema = z.object({ reason: reason('A reason') })
 export const notesSchema = z.object({ staffNotes: z.string().trim().max(4000) })
 export const blacklistSchema = z.object({ reason: reason('A reason') })

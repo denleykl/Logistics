@@ -1,29 +1,37 @@
 'use client'
 
-import { useEffect, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import Field from '@/components/ui/Field'
 import Notice from '@/components/ui/Notice'
-import { date, kes, meter, months, STATUS_LABELS } from '@/lib/format'
+import { date, days, daysBetween, kes, meter, months, STATUS_LABELS } from '@/lib/format'
 import { staffSend } from '@/lib/request'
-import type { BookingDetail, BookingItem, FleetListItem } from '@/lib/types'
+import type { BookingDetail, BookingItem } from '@/lib/types'
 import { useAction } from './useAction'
+import { useFreeMachines } from './useFreeMachines'
 
 const DAY = 86_400_000
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
-
 /** Where the machine is, or when it is wanted. */
 function State({ item, now, paid }: { item: BookingItem; now: number; paid: boolean }) {
-  const days = item.endDate ? Math.ceil((new Date(item.endDate).getTime() - now) / DAY) : 0
+  const left = item.endDate ? Math.ceil((new Date(item.endDate).getTime() - now) / DAY) : 0
   switch (item.itemStatus) {
     case 'RESERVED':
       return <>{paid && <span className="font-semibold text-amber-text">Not delivered. </span>}{months(item.durationMonths)} from {date(item.startDate)}</>
     case 'ON_SITE':
-      return item.overdue ? <span className="font-semibold text-red">{plural(Math.max(1, -days), 'day')} overdue, ended {date(item.endDate)}</span> : <><span className="font-semibold text-emerald">On site</span> until {date(item.endDate)}, {plural(days, 'day')} left</>
+      return item.overdue ? <span className="font-semibold text-red">{days(Math.max(1, -left))} overdue, ended {date(item.endDate)}</span> : <><span className="font-semibold text-emerald">On site</span> until {date(item.endDate)}{left > 0 && `, ${days(left)} left`}</>
     case 'RETURNED':
       return <>Returned {date(item.returnedAt)}</>
     default:
       return <>{months(item.durationMonths)} from {date(item.startDate)}</>
   }
+}
+
+/** How far the rent is paid. Coloured from a week before the next month starts. */
+function Paid({ item, now }: { item: BookingItem; now: number }) {
+  if (item.itemStatus !== 'ON_SITE' || !item.paidThroughDate) return null
+  if (item.paidMonths >= item.durationMonths) return <p>Fully paid</p>
+  const left = daysBetween(new Date(now), item.paidThroughDate)
+  const tone = left < 0 ? 'font-semibold text-red' : left <= 7 ? 'font-semibold text-amber-text' : ''
+  return <p className={tone}>{left < 0 ? `Payment late since ${date(item.paidThroughDate)}` : left <= 7 ? `Next month due ${date(item.paidThroughDate)}` : `Paid through ${date(item.paidThroughDate)}`}</p>
 }
 
 /** Papers that run out before the lease does. Silent when all is well or nothing is recorded. */
@@ -46,20 +54,8 @@ interface PanelProps {
 
 function SwapPanel({ booking, item, onDone, onCancel }: PanelProps) {
   const { busy, run, formError } = useAction()
-  const [options, setOptions] = useState<FleetListItem[] | null>(null)
   const [choice, setChoice] = useState('')
-  const [loadError, setLoadError] = useState('')
-  useEffect(() => {
-    let current = true
-    const taken = booking.items.map((i) => i.fleetItem.id)
-    staffSend<FleetListItem[]>('fleet').then(
-      (fleet) => current && setOptions(fleet.filter((u) => u.category === item.fleetItem.category && !u.isBlacklisted && !u.lockedBy && !taken.includes(u.id))),
-      (e: Error) => current && setLoadError(e.message),
-    )
-    return () => {
-      current = false
-    }
-  }, [booking.items, item.fleetItem.category])
+  const { options, loadError } = useFreeMachines(booking, item)
 
   return (
     <div className="mt-3 space-y-3 bg-fog p-3.5">
@@ -135,6 +131,7 @@ export default function MachineRow({ booking, item, now, onDone, onOpen, rate, c
   const open = !['COMPLETED', 'REJECTED', 'CANCELLED'].includes(booking.status)
   // Once it is paid for, staff need the meter rather than the price.
   const onTheGround = ['PAID', 'ACTIVE', 'OVERDUE'].includes(booking.status)
+  const broken = item.breakdowns.find((b) => !b.resolvedAt)
   const canSwap = open && item.itemStatus === 'PENDING'
   const canRemove = open && booking.items.length > 1 && (item.itemStatus === 'PENDING' || item.itemStatus === 'RESERVED')
   const plate = <span className="sr-only"> {unit.registrationOrAssetCode}</span>
@@ -154,12 +151,15 @@ export default function MachineRow({ booking, item, now, onDone, onOpen, rate, c
           <div className="tabular flex flex-wrap gap-x-4 text-sm text-muted">
             <p><State item={item} now={now} paid={onTheGround} /></p>
             {rate ?? (!onTheGround && <p>{kes(item.monthlyRateSnapshot)}/month{item.mobilizationFee !== null && <> + {kes(item.mobilizationFee)} transport</>}</p>)}
-            {item.startMeterReading !== null && <p>Meter {meter(item.startMeterReading, unit.meterUnit)} at delivery{item.endMeterReading !== null && <>, {meter(item.endMeterReading, unit.meterUnit)} at return</>}</p>}
+            <Paid item={item} now={now} />
+            {item.startMeterReading !== null && item.itemStatus !== 'ON_SITE' && <p>Meter {meter(item.startMeterReading, unit.meterUnit)} at delivery{item.endMeterReading !== null && <>, {meter(item.endMeterReading, unit.meterUnit)} at return</>}</p>}
           </div>
         </div>
         {control}
         {(canSwap || canRemove) && <div className="flex gap-4 sm:w-14 sm:flex-col sm:items-end sm:gap-0.5">{canSwap && link('swap', 'Swap')}{canRemove && link('remove', 'Remove')}</div>}
       </div>
+      {broken && <p className="mt-1.5 text-sm font-semibold text-red">{broken.category === 'ROUTINE_SERVICE' ? 'Service' : 'Breakdown'} open, {days(Math.max(1, daysBetween(broken.reportedAt, new Date(now))))} <span className="font-normal text-muted">{broken.notes}</span></p>}
+      {item.swaps.length > 0 && <p className="mt-1 text-sm text-muted">Took over from {item.swaps.map((s) => `${s.fleetItem.registrationOrAssetCode} on ${date(s.onSiteTo)}`).join(', ')}</p>}
       {lockedBy && <p className="mt-1.5 text-sm font-semibold text-red">Held by <button type="button" className="link" onClick={() => onOpen(lockedBy.id)}>{lockedBy.referenceCode}</button> ({STATUS_LABELS[lockedBy.status].toLowerCase()}). Swap {canRemove ? 'or remove it' : 'it'} to go ahead.</p>}
       {item.itemStatus === 'PENDING' && unit.isBlacklisted && <p className="mt-1.5 text-sm font-semibold text-red">Out of service: {unit.blacklistReason}. Swap {canRemove ? 'or remove it' : 'it'} to go ahead.</p>}
       {open && paperwork(item, now).map((p) => <p key={p.text} className={`mt-1 text-sm font-semibold ${p.expired ? 'text-red' : 'text-amber-text'}`}>{p.text}</p>)}

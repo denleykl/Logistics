@@ -43,6 +43,8 @@ export const config = {
   clientOrigin,
   publicSiteUrl: (read('PUBLIC_SITE_URL') ?? clientOrigin).replace(/\/+$/, ''),
   holdHours: integer('HOLD_HOURS', 48),
+  /** Which agreement new clients accept. A draft in src/lib/terms.ts goes live only by naming it here. */
+  termsVersion: read('TERMS_VERSION') ?? 'DL-2026.2',
   expirySweepMinutes: integer('EXPIRY_SWEEP_MINUTES', 15),
 
   company: {

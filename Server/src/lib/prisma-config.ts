@@ -17,5 +17,5 @@ export function poolConfig(databaseUrl: string, caCert?: string): PoolConfig {
     : caCert
       ? { ca: caCert.replace(/\\n/g, '\n'), rejectUnauthorized: true }
       : { rejectUnauthorized: false }
-  return { connectionString: url.toString(), ssl, max, connectionTimeoutMillis: 10_000, idleTimeoutMillis: 30_000 }
+  return { connectionString: url.toString(), ssl, max, connectionTimeoutMillis: 10_000, query_timeout: 12_000, idleTimeoutMillis: 30_000 }
 }
