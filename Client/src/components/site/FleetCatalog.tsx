@@ -1,7 +1,8 @@
 'use client'
 
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import Notice from '@/components/ui/Notice'
 import { Pill } from '@/components/ui/StatusPill'
 import { kes } from '@/lib/format'
 import { quoteList, useQuoteList } from '@/lib/quote-list'
@@ -22,9 +23,17 @@ export default function FleetCatalog({ items, terms, site }: { items: CatalogIte
   const setCategory = (next: FleetCategory | null) => window.history.replaceState(null, '', next ? `${pathname}?category=${next}` : pathname)
   const [showLeased, setShowLeased] = useState(false)
   const [quoting, setQuoting] = useState(false)
-  // A machine someone else has reserved since it was picked simply drops off the list.
   const listed = useQuoteList()
-  const picked = listed.flatMap((id) => items.find((i) => i.id === id && i.availability === 'AVAILABLE') ?? [])
+  const picked = listed.flatMap(({ id }) => items.find((i) => i.id === id && i.availability === 'AVAILABLE') ?? [])
+  // Reserved by someone else, or taken out of service, since it was picked.
+  const gone = listed.filter(({ id }) => !picked.some((i) => i.id === id))
+  const goneNames = gone.map(({ id, name }) => items.find((i) => i.id === id)?.name || name || 'a machine you picked')
+  const goneRef = useRef<HTMLDivElement>(null)
+  // The form says it itself while it is open.
+  const goneKey = quoting && picked.length ? '' : gone.map((p) => p.id).join()
+  useEffect(() => {
+    if (goneKey) goneRef.current?.scrollIntoView({ block: 'nearest' })
+  }, [goneKey])
 
   const categories = (Object.keys(machineTypes) as FleetCategory[]).filter((c) => items.some((i) => i.category === c))
   const inCategory = items.filter((i) => !category || i.category === category)
@@ -33,6 +42,16 @@ export default function FleetCatalog({ items, terms, site }: { items: CatalogIte
 
   return (
     <>
+      {goneKey && (
+        <div ref={goneRef} role="status" className="mb-6 scroll-mt-24">
+          <Notice tone="warning">
+            <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
+              <p className="min-w-0 flex-[1_1_20rem]"><strong>{goneNames.join(' and ')}</strong> {gone.length === 1 ? 'is' : 'are'} no longer available, so we took {gone.length === 1 ? 'it' : 'them'} off your list. {picked.length > 0 ? 'The rest of your list is still here.' : 'Please choose another, or ask us for a callback and we will help you find one.'}</p>
+              <button type="button" onClick={() => quoteList.remove(...gone.map((p) => p.id))} className="link font-semibold">Dismiss</button>
+            </div>
+          </Notice>
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-x-8 gap-y-4">
         <div role="group" aria-label="Machine type" className="-mx-4 flex gap-2 overflow-x-auto px-4 py-1 sm:mx-0 sm:flex-wrap sm:px-0">
           <button type="button" aria-pressed={!category} onClick={() => setCategory(null)} className="chip">All types</button>
@@ -85,10 +104,10 @@ export default function FleetCatalog({ items, terms, site }: { items: CatalogIte
                     {available ? (
                       <div className="grid grid-cols-[1fr_auto] gap-2">
                         <button type="button" onClick={() => {
-                          quoteList.add(item.id)
+                          quoteList.add(item)
                           setQuoting(true)
                         }} className="btn btn-primary">Request quote<span className="sr-only"> for {item.name}, {item.registrationOrAssetCode}</span></button>
-                        <button type="button" aria-pressed={onList} onClick={() => (onList ? quoteList.remove(item.id) : quoteList.add(item.id))} className={`btn w-32 px-2 ${onList ? 'btn-dark' : 'btn-plain'}`}>{onList ? 'On your list' : 'Add to list'}<span className="sr-only">: {item.name}, {item.registrationOrAssetCode}</span></button>
+                        <button type="button" aria-pressed={onList} onClick={() => (onList ? quoteList.remove(item.id) : quoteList.add(item))} className={`btn w-32 px-2 ${onList ? 'btn-dark' : 'btn-plain'}`}>{onList ? 'On your list' : 'Add to list'}<span className="sr-only">: {item.name}, {item.registrationOrAssetCode}</span></button>
                       </div>
                     ) : (
                       <p className="flex min-h-11 items-center justify-center bg-fog font-semibold text-muted">On hire</p>

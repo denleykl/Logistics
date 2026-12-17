@@ -22,7 +22,7 @@ const soon = (days = 7) => new Date(Date.now() + days * DAY).toISOString().slice
 const machine = (fleetItemId: string, over: Record<string, unknown> = {}) => ({ fleetItemId, startDate: soon(), durationMonths: 3, ...over })
 const request = (units: string | object[], over: Record<string, unknown> = {}) => ({
   items: typeof units === 'string' ? [machine(units)] : units,
-  clientName: 'Kamau Njoroge', companyName: 'Ruiru Civil Works Ltd', kraPin: 'p051234567x', clientEmail: 'Kamau@Example.com', clientPhone: '0712 345 678',
+  clientName: 'Kamau Njoroge', companyName: 'Ruiru Civil Works Ltd', clientEmail: 'Kamau@Example.com', clientPhone: '0712 345 678',
   siteLocation: 'Ruiru, Kiambu County', termsAccepted: true, termsVersion: 'DL-2026.2', ...over,
 })
 const availability = async (id: string) => (await app.call('GET', '/api/quote/fleet')).body.find((i: { id: string }) => i.id === id)?.availability ?? 'HIDDEN'
@@ -38,6 +38,14 @@ const itemsOf = async (id: string) => (await app.call('GET', `/api/bookings/${id
 const onItem = async (id: string, action: string, body: unknown = {}, n = 0) => act(id, `items/${(await itemsOf(id))[n].id}/${action}`, body)
 /** Quotes every machine with the same transport. */
 const quote = async (id: string, mobilizationFee = 40_000, over: Record<string, unknown> = {}) => act(id, 'quote', { items: (await itemsOf(id)).map((i) => ({ id: i.id, mobilizationFee })), ...over })
+/** The client says yes to the newest quote, by phone. */
+const accept = async (id: string, over: Record<string, unknown> = {}) =>
+  act(id, 'acceptance', { revision: (await app.call('GET', `/api/bookings/${id}`, undefined, admin)).body.revisions.at(-1)?.number ?? 1, clientType: 'KENYAN', kraPin: 'p051234567x', via: 'PHONE', note: 'Kamau called', ...over })
+/** Accepted, then approved. */
+const approve = async (id: string) => {
+  await accept(id)
+  return act(id, 'approve')
+}
 let receipt = 0
 const nextReceipt = () => `TST${String(++receipt).padStart(7, '0')}`
 const bank = (amountKes: number, reference = nextReceipt()) => ({ method: 'BANK_EFT_RTGS', reference, amountKes })
@@ -49,7 +57,7 @@ async function bookingAt(status: 'QUOTED' | 'APPROVED' | 'PAID' | 'ACTIVE', unit
   const b = await submit(unit ?? (await addUnit()))
   const steps: [string, () => Promise<{ status: number; body: unknown }>][] = [
     ['QUOTED', () => quote(b.id)],
-    ['APPROVED', () => act(b.id, 'approve')],
+    ['APPROVED', () => approve(b.id)],
     ['PAID', () => act(b.id, 'payments', bank(760_000))],
     ['ACTIVE', () => onItem(b.id, 'handover', handover)],
   ]
@@ -96,7 +104,7 @@ test("Kamau's journey, from request to lease completion", async () => {
   const [row] = await query('SELECT b.*, i."monthlyRateSnapshot" FROM "Booking" b JOIN "BookingItem" i ON i."bookingId" = b.id WHERE b.id = $1', [b.id])
   assert.deepEqual(
     [row.status, row.termsAccepted, row.termsVersion, row.kraPin, row.clientPhone, row.clientEmail, row.monthlyRateSnapshot],
-    ['PENDING_REVIEW', true, 'DL-2026.2', 'P051234567X', '+254712345678', 'kamau@example.com', 720_000],
+    ['PENDING_REVIEW', true, 'DL-2026.2', null, '+254712345678', 'kamau@example.com', 720_000],
   )
   assert.ok(row.termsAcceptedAt)
 
@@ -106,7 +114,8 @@ test("Kamau's journey, from request to lease completion", async () => {
   assert.equal(await availability(unit), 'AVAILABLE')
 
   // Act 4
-  const approved = await act(b.id, 'approve')
+  const approved = await approve(b.id)
+  assert.equal((await query<{ kraPin: string }>('SELECT "kraPin" FROM "Booking" WHERE id = $1', [b.id]))[0].kraPin, 'P051234567X')
   assert.equal(approved.body.status, 'APPROVED')
   assert.ok(Math.abs(new Date(approved.body.holdExpiresAt).getTime() - Date.now() - 2 * DAY) < 60_000)
   assert.equal(await availability(unit), 'LEASED')
@@ -133,7 +142,7 @@ test("Kamau's journey, from request to lease completion", async () => {
   assert.equal(await availability(unit), 'AVAILABLE')
   assert.equal(done.body.items[0].fleetItem.currentMeterReading, 3990)
 
-  assert.deepEqual((await events(b.id)).filter((e) => !e.startsWith('NEW_REQUEST')).sort(), ['ACTIVE', 'APPROVED', 'COMPLETED', 'PAID', 'PAYMENT_RECEIVED', 'PENDING_REVIEW', 'QUOTED'].flatMap((e) => [`${e}:email`, `${e}:sms`]).sort())
+  assert.deepEqual((await events(b.id)).filter((e) => !e.startsWith('NEW_REQUEST')).sort(), ['ACTIVE', 'APPROVED', 'COMPLETED', 'PAID', 'PAYMENT_RECEIVED', 'PENDING_REVIEW', 'QUOTED'].flatMap((e) => [`${e}:email`, `${e}:sms`]).concat('QUOTE_ACCEPTED:email').sort())
   const trail = await query<{ t: string; staffUserId: string }>(`SELECT concat("previousStatus", '>', "newStatus") t, "staffUserId" FROM "AuditLog" WHERE "bookingId" = $1 AND "newStatus" IS DISTINCT FROM "previousStatus" ORDER BY "createdAt"`, [b.id])
   assert.deepEqual(trail.map((r) => r.t), ['>PENDING_REVIEW', 'PENDING_REVIEW>QUOTED', 'QUOTED>APPROVED', 'APPROVED>PAID', 'PAID>ACTIVE', 'ACTIVE>COMPLETED'])
   assert.ok(trail.slice(1).every((r) => r.staffUserId === 'adm'))
@@ -149,9 +158,7 @@ test('the request form rejects bad input with a message per field', async () => 
   await bad({ termsAccepted: false }, 'termsAccepted')
   await bad({ termsAccepted: undefined }, 'termsAccepted')
   await bad({ termsAccepted: 'true' }, 'termsAccepted')
-  await bad({ kraPin: 'P05123456X' }, 'kraPin')
-  await bad({ kraPin: 'B051234567X' }, 'kraPin')
-  await bad({ clientPhone: '+1 555 123 4567' }, 'clientPhone')
+  await bad({ clientPhone: '+1 555' }, 'clientPhone')
   await bad({ clientEmail: 'nope' }, 'clientEmail')
   await bad({ items: [machine(unit, { durationMonths: 0 })] }, 'items.0.durationMonths')
   await bad({ items: [machine(unit, { durationMonths: 1.5 })] }, 'items.0.durationMonths')
@@ -169,6 +176,7 @@ test('ten simultaneous approvals of one machine: exactly one wins', async () => 
   const unit = await addUnit()
   const bookings = []
   for (let i = 0; i < 10; i++) bookings.push(await bookingAt('QUOTED', unit))
+  for (const b of bookings) await accept(b.id)
   const results = await Promise.all(bookings.map((b) => act(b.id, 'approve')))
   assert.deepEqual(results.map((r) => r.status).sort(), [200, ...Array(9).fill(409)])
   assert.match(results.find((r) => r.status === 409)!.body.error, /already locked by LGS-/)
@@ -178,7 +186,7 @@ test('ten simultaneous approvals of one machine: exactly one wins', async () => 
   const loser = bookings[results.findIndex((r) => r.status === 409)]
   assert.equal((await act(winner.id, 'cancel', { reason: 'Hold expired without payment' })).status, 200)
   assert.equal(await availability(unit), 'AVAILABLE')
-  assert.equal((await act(loser.id, 'approve')).status, 200)
+  assert.equal((await approve(loser.id)).status, 200)
 })
 
 test('the database itself refuses a double booking', async () => {
@@ -217,7 +225,7 @@ test('VAT is added to the total and to the upfront amount', async () => {
   const b = await submit(await addUnit())
   const quoted = await quote(b.id, 40_000, { applyVat: true })
   assert.deepEqual([quoted.body.vatAmount, quoted.body.totalQuoteAmount], [352_000, 2_552_000])
-  await act(b.id, 'approve')
+  await approve(b.id)
   assert.equal((await act(b.id, 'payments', bank(760_000))).body.outcome, 'PARTIAL')
   assert.equal((await act(b.id, 'payments', bank(121_600))).body.outcome, 'PAID')
 })
@@ -243,7 +251,7 @@ test('no step can be skipped', async () => {
   await refused('approve', 'pay', 'deliver', 'return')
   await quote(b.id, 0)
   await refused('pay', 'deliver', 'return')
-  await act(b.id, 'approve')
+  await approve(b.id)
   await refused('quote', 'approve', 'deliver', 'return', 'reject')
   await act(b.id, 'payments', bank(720_000))
   await refused('quote', 'approve', 'return')
@@ -270,7 +278,7 @@ test('several machines: one quote, one payment, then each is delivered and retur
   const quoted = await act(b.id, 'quote', { items: [{ id: items[0].id, mobilizationFee: 40_000 }, { id: items[1].id, mobilizationFee: 25_000, monthlyRate: 600_000 }, { id: items[2].id, mobilizationFee: 5_000 }] })
   assert.equal(quoted.body.totalQuoteAmount, 720_000 * 3 + 600_000 + 220_000 * 6 + 70_000)
 
-  assert.equal((await act(b.id, 'approve')).status, 200)
+  assert.equal((await approve(b.id)).status, 200)
   for (const unit of [backhoe, tipper, pickup]) assert.equal(await availability(unit), 'LEASED')
 
   const due = 720_000 + 600_000 + 220_000 + 70_000
@@ -304,7 +312,7 @@ test('approval takes all the machines or none, and staff swap or remove the one 
   await quote(booking.id)
   const rival = await bookingAt('APPROVED', b)
 
-  const refused = await act(booking.id, 'approve')
+  const refused = await approve(booking.id)
   assert.deepEqual([refused.status, refused.body.code], [409, 'UNIT_LOCKED'])
   assert.match(refused.body.error, new RegExp(`already locked by ${rival.ref}.*Swap or remove it`))
   assert.deepEqual([await availability(a), await availability(c)], ['AVAILABLE', 'AVAILABLE'], 'nothing is half locked')
@@ -318,7 +326,9 @@ test('approval takes all the machines or none, and staff swap or remove the one 
 
   const removed = await onItem(booking.id, 'remove', {}, 2)
   assert.deepEqual([removed.status, removed.body.totalQuoteAmount], [200, 4_400_000])
-  const approved = await act(booking.id, 'approve')
+  assert.equal((await act(booking.id, 'approve')).body.code, 'QUOTE_OUTDATED', 'the client has to see the new quote first')
+  assert.equal((await quote(booking.id)).body.totalQuoteAmount, 4_400_000)
+  const approved = await approve(booking.id)
   assert.equal(approved.status, 200)
   assert.deepEqual([await availability(a), await availability(spareB), await availability(c)], ['LEASED', 'LEASED', 'AVAILABLE'])
   assert.equal((await onItem(booking.id, 'swap', { fleetItemId: b }, 0)).status, 409, 'no swapping once approved')
@@ -329,7 +339,7 @@ test('a reserved machine can be released before delivery, with a reason, and the
   const units = [await addUnit(), await addUnit(), await addUnit()]
   const b = await submit(units.map((u) => machine(u)))
   await quote(b.id, 40_000, { applyVat: true })
-  await act(b.id, 'approve')
+  await approve(b.id)
   await act(b.id, 'payments', bank(1_763_200)) // enough for two of the three
   assert.deepEqual((await onItem(b.id, 'remove', {}, 2)).body.fields, { reason: 'Give a reason. The client sees it.' })
   const released = await onItem(b.id, 'remove', { reason: 'You asked to start with two' }, 2)
@@ -358,6 +368,7 @@ test('bookings that share machines in a different order approve without deadlock
     await quote(b.id)
     bookings.push(b)
   }
+  for (const b of bookings) await accept(b.id)
   const results = await Promise.all(bookings.map((b) => act(b.id, 'approve')))
   assert.deepEqual(results.map((r) => r.status).sort(), [200, ...Array(7).fill(409)])
   const [{ n }] = await query(`SELECT count(*)::int n FROM "BookingItem" WHERE "itemStatus" = 'RESERVED' AND "fleetItemId" = ANY($1)`, [units])
@@ -386,9 +397,9 @@ test('a blacklisted unit cannot be approved, and a held unit cannot be blacklist
   const unit = await addUnit()
   const b = await bookingAt('QUOTED', unit)
   await app.call('POST', `/api/fleet/${unit}/blacklist`, { reason: 'NTSA inspection due' }, admin)
-  assert.equal((await act(b.id, 'approve')).body.code, 'UNIT_BLACKLISTED')
+  assert.equal((await approve(b.id)).body.code, 'UNIT_BLACKLISTED')
   await app.call('POST', `/api/fleet/${unit}/clear`, {}, admin)
-  await act(b.id, 'approve')
+  await approve(b.id)
   assert.equal((await app.call('POST', `/api/fleet/${unit}/blacklist`, { reason: 'Too late' }, admin)).body.code, 'UNIT_LOCKED')
 })
 
@@ -492,7 +503,7 @@ const replacement = (fleetItemId: string, over: Record<string, unknown> = {}) =>
 test('each machine is paid through its own month, and the next payment is worked out', async () => {
   const b = await submit([machine(await addUnit()), machine(await addUnit({ monthlyRateKes: 300_000 }))])
   await quote(b.id)
-  await act(b.id, 'approve')
+  await approve(b.id)
   await act(b.id, 'payments', bank(1_100_000))
   assert.equal((await detail(b.id)).nextPayment, null, 'nothing has a date before delivery')
   await onItem(b.id, 'handover', handover, 0)
@@ -615,7 +626,7 @@ test('a breakdown of ours adds every lost day to the lease, and nobody is chased
 test('lost days can be credited instead, and damage by the client changes nothing', async () => {
   const b = await submit(await addUnit())
   await quote(b.id, 40_000, { applyVat: true })
-  await act(b.id, 'approve')
+  await approve(b.id)
   await act(b.id, 'payments', bank(881_600))
   await onItem(b.id, 'handover', handover)
   await backdate(b.id, 10)
@@ -684,6 +695,7 @@ test('two broken machines cannot both be replaced by the same spare', async () =
   const broken = [await bookingAt('ACTIVE'), await bookingAt('ACTIVE'), await bookingAt('ACTIVE')]
   for (const b of broken) await onItem(b.id, 'breakdown', fault())
   const buyer = await bookingAt('QUOTED', spare)
+  await accept(buyer.id)
   const results = await Promise.all([...broken.map((b) => onItem(b.id, 'breakdown/replace', replacement(spare))), act(buyer.id, 'approve')])
   assert.deepEqual(results.map((r) => r.status).sort(), [200, 409, 409, 409])
   assert.equal((await query(`SELECT 1 FROM "BookingItem" WHERE "fleetItemId" = $1 AND "itemStatus" IN ('RESERVED', 'ON_SITE')`, [spare])).length, 1)
@@ -714,12 +726,14 @@ test('changing the VAT, credit or delivery rules never touches a booking that is
   }
   const quoted = await withVat()
   const paid = await withVat()
-  await act(paid.id, 'approve')
+  await approve(paid.id)
   await act(paid.id, 'payments', bank(1_763_200)) // month 1 and delivery for both, + 16%
   await onItem(paid.id, 'handover', handover, 0)
   await onItem(paid.id, 'handover', handover, 1)
   await backdate(paid.id, 10)
   const unpriced = await submit(await addUnit())
+  const untouched = await submit(await addUnit())
+  await quote(untouched.id, 40_000, { applyVat: true })
 
   // `currentRules` is today's, for staff about to send a quote. Everything else belongs to the booking.
   const picture = async () => Promise.all([quoted, paid].map(async (b) => [{ ...(await detail(b.id)), currentRules: null }, await track(b), await mail(b.id)]))
@@ -731,7 +745,7 @@ test('changing the VAT, credit or delivery rules never touches a booking that is
   copy.delivery.ONE_WAY.lowBedTerm = 'one-way trailer delivery'
   try {
     assert.deepEqual(await picture(), before)
-    assert.deepEqual((await detail(quoted.id)).currentRules, { vatRate: 0.18, deliveryBasis: 'ROUND_TRIP', deliveryTerm: 'delivery and collection', breakdownCreditDivisor: 26, maxHireMonths: 36, reminderDays: 7 })
+    assert.deepEqual((await detail(quoted.id)).currentRules, { vatRate: 0.18, deliveryBasis: 'ROUND_TRIP', deliveryTerm: 'delivery and collection', breakdownCreditDivisor: 26, minHireMonths: 1, maxHireMonths: 36, reminderDays: 7 })
 
     // Everything that works out money again later still uses the booking's own rules.
     const ago = (days: number) => dayOf(new Date(Date.now() - days * DAY).toISOString())
@@ -746,8 +760,8 @@ test('changing the VAT, credit or delivery rules never touches a booking that is
 
     const removed = await onItem(quoted.id, 'remove', {}, 1)
     assert.deepEqual([removed.body.totalQuoteAmount, removed.body.vatRate], [2_552_000, 0.16], 'taking a machine off is not a new quote')
-    assert.equal((await act(quoted.id, 'approve')).body.vatRate, 0.16)
-    assert.equal((await act(quoted.id, 'payments', bank(881_600))).body.outcome, 'PAID')
+    assert.equal((await approve(untouched.id)).body.vatRate, 0.16)
+    assert.equal((await act(untouched.id, 'payments', bank(881_600))).body.outcome, 'PAID')
 
     // Only an official quote takes today's rules: a first one, or one that staff send again.
     const fixedRules = (b: Record<string, unknown>) => [b.vatRate, b.deliveryBasis, b.breakdownCreditDivisor]
@@ -847,8 +861,13 @@ test('a machine keeps its own delivery line through swaps, removals and extensio
   rules.lowBedTypes = []
   try {
     await onItem(b.id, 'swap', { fleetItemId: await addUnit() }, 0)
-    await onItem(b.id, 'remove', {}, 2)
-    await act(b.id, 'approve')
+    assert.deepEqual(await lines(), quoted)
+    // The swap needs a new quote. It goes out while the rules are as before.
+    await fixSettings()
+    await quote(b.id)
+    Object.assign(rules, { lowBedTypes: [] })
+    await approve(b.id)
+    await onItem(b.id, 'remove', { reason: 'No longer needed' }, 2)
     await act(b.id, 'payments', bank(1_520_000))
     await onItem(b.id, 'handover', handover, 0)
     await onItem(b.id, 'extend', { months: 1, endDate: (await detail(b.id)).items[0].endDate }, 0)
@@ -873,15 +892,15 @@ test('a demonstration says so wherever it shows how to pay', async () => {
   const booking = await prisma.booking.findUniqueOrThrow({ where: { id: b.id }, include: withItems })
   const pay = async () => (await app.call('GET', `/api/quote/${b.ref}`, undefined, { 'x-tracking-key': b.key })).body.paymentInstructions
   assert.equal((await pay()).demoNote, null)
-  assert.match(clientMessage('APPROVED', booking).sms, /Paybill 222222, Acc LGS-/)
+  assert.match(clientMessage('APPROVED', booking).sms!, /Paybill 222222, Acc LGS-/)
   assert.ok(!/demonstration/i.test(renderHtml(clientMessage('APPROVED', booking))))
   business.demo = true
   try {
     assert.match((await pay()).demoNote, /not real/)
     const message = clientMessage('APPROVED', booking)
     assert.match(renderText(message), /demonstration[\s\S]*M-Pesa Paybill/)
-    assert.match(message.sms, /please do not pay/)
-    assert.ok(!message.sms.includes('222222'))
+    assert.match(message.sms!, /please do not pay/)
+    assert.ok(!message.sms!.includes('222222'))
   } finally {
     business.demo = false
   }
@@ -908,13 +927,13 @@ test('client text is escaped in emails', async () => {
   assert.ok(!/<script>|<img|<b>/.test(html))
 })
 
-test('every SMS uses the cheap character set and fits in two segments', async () => {
+test('every SMS uses the cheap character set and fits in one segment', async () => {
   const { clientMessage } = await import('../src/lib/notifications')
   const { withItems } = await import('../src/lib/booking-state-machine')
   const { prisma } = await import('../src/lib/prisma')
   const several = await submit([machine(await addUnit()), machine(await addUnit({ name: 'CAT 320 Hydraulic Excavator with long reach boom' }))])
   await quote(several.id)
-  await act(several.id, 'approve')
+  await approve(several.id)
   await act(several.id, 'payments', bank(2_000_000))
   for (const { id } of [await bookingAt('ACTIVE'), several]) {
     const booking = await prisma.booking.findUniqueOrThrow({ where: { id }, include: withItems })
@@ -928,10 +947,171 @@ test('every SMS uses the cheap character set and fits in two segments', async ()
     for (const { event, breakdown } of cases) {
       const aboutOne = ['ACTIVE', 'MACHINE_RETURNED', 'MACHINE_REMOVED', 'PAYMENT_REMINDER', 'LEASE_EXTENDED', 'BREAKDOWN_REPORTED', 'BREAKDOWN_RESOLVED', 'UNIT_REPLACED'].includes(event)
       const message = clientMessage(event, booking, { receipt: { reference: 'SGH8K92LMN', amountKes: 250_000, outcome: 'PARTIAL' }, months: 12, breakdown, ...(aboutOne ? { items: last, reason: 'Not needed' } : {}) })
-      assert.match(message.sms, /^[A-Za-z0-9 .,:;?!&()'"%+\-*=/@#_\n]+$/, `${event}: ${message.sms}`)
-      assert.ok(message.sms.length <= 306, `${event} is ${message.sms.length} characters`)
+      assert.match(message.sms!, /^[A-Za-z0-9 .,:;?!&()'"%+\-*=/@#_\n]+$/, `${event}: ${message.sms}`)
+      assert.ok(message.sms!.length <= 160, `${event} is ${message.sms!.length} characters: ${message.sms}`)
       assert.ok(!/undefined|null|NaN/.test(JSON.stringify(message)), `${event}: ${JSON.stringify(message)}`)
     }
+  }
+})
+
+const track = async (b: { ref: string; key: string }) => (await app.call('GET', `/api/quote/${b.ref}`, undefined, { 'x-tracking-key': b.key })).body
+const answer = (b: { ref: string; key: string }, what: 'accept' | 'decline', body: unknown, key = b.key) => app.call('POST', `/api/quote/${b.ref}/${what}`, body, key ? { 'x-tracking-key': key } : {})
+const kenyan = { revision: 1, clientType: 'KENYAN', kraPin: ' p051234567x ' }
+
+test('a client accepts online, and only then can staff approve', async () => {
+  const b = await bookingAt('QUOTED')
+  assert.deepEqual([(await act(b.id, 'approve')).status, (await act(b.id, 'approve')).body.code], [409, 'NOT_ACCEPTED'])
+  for (const key of ['', 'wrong-key']) assert.deepEqual([(await answer(b, 'accept', kenyan, key)).status, (await answer(b, 'decline', { reason: 'No thanks' }, key)).status], [403, 403])
+  const other = await bookingAt('QUOTED')
+  assert.equal((await answer(b, 'accept', kenyan, other.key)).status, 403, 'the key of another booking opens nothing here')
+
+  assert.ok((await answer(b, 'accept', { revision: 1 })).body.fields.clientType)
+  assert.match((await answer(b, 'accept', { ...kenyan, kraPin: '' })).body.fields.kraPin, /Enter the KRA PIN/)
+  for (const kraPin of ['P05123456X', 'B051234567X']) assert.ok((await answer(b, 'accept', { ...kenyan, kraPin })).body.fields.kraPin)
+  assert.equal((await answer(b, 'accept', { ...kenyan, revision: 2 })).body.code, 'QUOTE_CHANGED')
+  assert.equal((await track(b)).accepted, false)
+
+  // Two taps on the button count once.
+  const taps = await Promise.all([answer(b, 'accept', kenyan), answer(b, 'accept', kenyan)])
+  assert.deepEqual(taps.map((r) => r.status).sort(), [200, 409])
+  const now = await track(b)
+  assert.deepEqual([now.status, now.accepted, now.hasKraPin, now.revisions[0].accepted.online, now.revisions[0].accepted.endedAt], ['QUOTED', true, true, true, null])
+  assert.ok(!JSON.stringify(now).includes('P051234567X'))
+  const row = await detail(b.id)
+  assert.deepEqual([row.clientType, row.kraPin, row.quoteAccepted], ['KENYAN', 'P051234567X', true])
+  const list = (await app.call('GET', `/api/bookings?q=${b.ref}`, undefined, admin)).body.items[0]
+  assert.equal(list.quoteAccepted, true)
+  assert.deepEqual((await events(b.id)).filter((e) => e.startsWith('QUOTE_ACCEPTED')).sort(), ['QUOTE_ACCEPTED:email', 'QUOTE_ACCEPTED:email'], 'the client and staff, and no SMS to pay for')
+  assert.equal((await act(b.id, 'approve')).body.status, 'APPROVED')
+  assert.equal((await answer(b, 'decline', { reason: 'Too late' })).body.code, 'INVALID_TRANSITION')
+})
+
+test('foreign and tax-exempt clients are not stopped by the KRA PIN, but an exempt client never accepts VAT', async () => {
+  const foreign = await submit(await addUnit(), { clientPhone: '+44 7911 123456' })
+  await quote(foreign.id, 40_000, { applyVat: true })
+  assert.equal((await answer(foreign, 'accept', { revision: 1, clientType: 'FOREIGN' })).status, 200)
+  assert.equal((await track(foreign)).smsUpdates, false)
+  assert.ok((await app.call('POST', `/api/quote/${foreign.ref}/verify`, { contact: '+447911123456' })).body.trackingKey, 'they can find their booking by phone too')
+  assert.equal((await act(foreign.id, 'approve')).status, 200)
+  const sent = await events(foreign.id)
+  assert.ok(sent.includes('QUOTED:email') && sent.includes('APPROVED:email'))
+  assert.deepEqual(sent.filter((e) => e.endsWith(':sms')), [], 'our SMS reach Kenya only')
+
+  const exempt = await bookingAt('QUOTED')
+  await quote(exempt.id, 40_000, { applyVat: true })
+  const claim = { revision: 2, clientType: 'TAX_EXEMPT', taxReference: 'KRA/EXM/2026/118' }
+  const refused = await answer(exempt, 'accept', claim)
+  assert.deepEqual([refused.status, refused.body.code], [409, 'TAX_EXEMPT_VAT'])
+  assert.match(refused.body.error, /call us/)
+  assert.equal((await accept(exempt.id, { clientType: 'TAX_EXEMPT' })).body.code, 'TAX_EXEMPT_VAT', 'nor can staff record it')
+  assert.equal((await detail(exempt.id)).clientType, null)
+  const free = await quote(exempt.id, 40_000, { note: 'Exemption checked, VAT removed.' })
+  assert.deepEqual([free.body.vatAmount, free.body.totalQuoteAmount], [null, 2_200_000])
+  assert.equal((await answer(exempt, 'accept', { ...claim, revision: 3 })).status, 200)
+  const row = await detail(exempt.id)
+  assert.deepEqual([row.clientType, row.taxReference, row.kraPin], ['TAX_EXEMPT', 'KRA/EXM/2026/118', null])
+})
+
+test('each quote sent is a version, with what changed and why, and a new one ends the old acceptance', async () => {
+  const b = await submit([machine(await addUnit()), machine(await addUnit())])
+  const [one, two] = await itemsOf(b.id)
+  const send = (over: Record<string, unknown> = {}, first: Record<string, unknown> = {}) => act(b.id, 'quote', { items: [{ id: one.id, mobilizationFee: 40_000, ...first }, { id: two.id, mobilizationFee: 40_000 }], applyVat: true, ...over })
+  await send()
+  assert.equal((await answer(b, 'accept', kenyan)).status, 200)
+
+  const start = soon(20)
+  await send({ applyVat: false, note: 'You asked for a longer hire, so the rate comes down. Your exemption is confirmed.' }, { monthlyRate: 700_000, durationMonths: 6, startDate: start, mobilizationFee: 55_000 })
+  const full = await track(b)
+  assert.deepEqual([full.accepted, full.revisions.length, full.revisions[0].accepted.endedAt !== null, full.revisions[1].accepted], [false, 2, true, null])
+  const { changes, note, snapshot } = full.revisions[1]
+  assert.match(note, /longer hire/)
+  const said = changes.join('\n')
+  for (const part of [/monthly rate: KES 700,000, was KES 720,000/, /start date: /, /length of hire: 6 months, was 3 months/, /delivery price: KES 55,000, was KES 40,000/, /VAT has been taken off/, /Total: KES 6,455,000, was KES 5,104,000/]) assert.match(said, part)
+  assert.deepEqual([snapshot.total, full.revisions[0].snapshot.total, full.revisions[0].snapshot.vatRate], [6_455_000, 5_104_000, 0.16], 'version 1 stays as it was sent')
+  assert.equal((await answer(b, 'accept', kenyan)).body.code, 'QUOTE_CHANGED', 'nobody accepts figures they have not seen')
+  assert.equal((await act(b.id, 'approve')).body.code, 'NOT_ACCEPTED')
+
+  const { clientMessage, renderText } = await import('../src/lib/notifications')
+  const { withItems } = await import('../src/lib/booking-state-machine')
+  const { prisma } = await import('../src/lib/prisma')
+  const mail = clientMessage('QUOTED', await prisma.booking.findUniqueOrThrow({ where: { id: b.id }, include: withItems }))
+  assert.match(mail.subject, /your quote has changed/)
+  for (const part of [/version 2/, /From our team: You asked for a longer hire/, /What changed: .*VAT has been taken off/, /You accepted an earlier version\. That no longer counts/]) assert.match(renderText(mail), part)
+
+  // A swap or a removal ends the acceptance at once, before there is a new quote to accept.
+  assert.equal((await answer(b, 'accept', { ...kenyan, revision: 2, kraPin: undefined })).status, 200, 'the PIN is already on file')
+  await onItem(b.id, 'swap', { fleetItemId: await addUnit() }, 1)
+  const between = await track(b)
+  assert.deepEqual([between.accepted, between.quoteOutdated, between.revisions.length], [false, true, 2])
+  assert.equal((await answer(b, 'accept', { ...kenyan, revision: 2 })).body.code, 'QUOTE_CHANGED')
+  assert.equal((await act(b.id, 'approve')).body.code, 'QUOTE_OUTDATED')
+  await onItem(b.id, 'remove', {}, 0)
+  await act(b.id, 'quote', { items: [{ id: two.id, mobilizationFee: 40_000 }] })
+  const last = await track(b)
+  assert.deepEqual([last.quoteOutdated, last.revisions.length, last.revisions[2].snapshot.machines.length], [false, 3, 1])
+  assert.match(last.revisions[2].changes.join('\n'), /is no longer in the quote[\s\S]*takes the place of/)
+  assert.equal((await answer(b, 'accept', { ...kenyan, revision: 3 })).status, 200)
+  assert.equal((await act(b.id, 'approve')).body.status, 'APPROVED')
+  assert.equal((await send()).status, 409, 'no new quote once the payment hold is running')
+  const logged = (await detail(b.id)).auditLogs.filter((a: { action: string }) => a.action === 'QUOTE_REVISED').map((a: { metadata: { revision: number } }) => a.metadata.revision)
+  assert.deepEqual(logged, [3, 2])
+
+  for (const sql of [`UPDATE "QuoteRevision" SET "note" = 'x'`, `UPDATE "QuoteRevision" SET "snapshot" = '{}'`, `UPDATE "QuoteRevision" SET "acceptanceEndedAt" = NULL`, `DELETE FROM "QuoteRevision"`]) {
+    await assert.rejects(query(`${sql} WHERE "bookingId" = $1`, [b.id]), /cannot be changed once it is sent/, sql)
+  }
+})
+
+test('a client declines in their own words, and it never looks like our cancellation', async () => {
+  const b = await bookingAt('QUOTED')
+  assert.ok((await answer(b, 'decline', { reason: ' ' })).body.fields.reason)
+  assert.equal((await answer(b, 'decline', { reason: 'We found a machine closer to the site' })).status, 200)
+  const full = await track(b)
+  assert.deepEqual([full.status, full.declinedByClient, full.closureReason], ['CANCELLED', true, 'We found a machine closer to the site'])
+  const row = await detail(b.id)
+  assert.ok(row.declinedByClientAt)
+  assert.deepEqual([row.auditLogs.find((a: { action: string }) => a.action === 'QUOTE_DECLINED').staffUser, row.nextStatuses], [null, []])
+  const sent = await events(b.id)
+  assert.ok(sent.includes('QUOTE_DECLINED:email') && !sent.some((e) => e.startsWith('CANCELLED')))
+  const ours = await bookingAt('QUOTED')
+  await act(ours.id, 'cancel', { reason: 'Machine sold' })
+  assert.equal((await track(ours)).declinedByClient, false)
+})
+
+test('staff record an acceptance by phone or LPO, and their note stays with them', async () => {
+  const b = await bookingAt('QUOTED')
+  assert.ok((await accept(b.id, { note: '' })).body.fields.note)
+  assert.ok((await accept(b.id, { via: 'ONLINE' })).body.fields.via, 'staff cannot pretend the client did it online')
+  assert.equal((await accept(b.id, { via: 'LPO', note: 'LPO 4471 from Mr Otieno' })).status, 200)
+  const row = await detail(b.id)
+  assert.deepEqual([row.revisions[0].acceptedVia, row.revisions[0].acceptanceNote, row.revisions[0].acceptedBy.name], ['LPO', 'LPO 4471 from Mr Otieno', 'Admin'])
+  const full = JSON.stringify(await track(b))
+  assert.ok(!/4471|Otieno|acceptanceNote|sentById|acceptedById/.test(full))
+  assert.equal((await act(b.id, 'approve')).status, 200)
+})
+
+test('a request for one machine that has just gone names it', async () => {
+  const unit = await addUnit({ name: 'Bomag Roller' })
+  await bookingAt('APPROVED', unit)
+  const res = await app.call('POST', '/api/quote', request(unit))
+  assert.deepEqual([res.status, Object.keys(res.body.fields)], [409, ['items.0.fleetItemId']])
+  assert.match(res.body.error, /just reserved the Bomag Roller \(T \d+\)/)
+})
+
+test('the booking prefix is a setting, the count carries on, and old references keep working', async () => {
+  const { business } = await fixSettings()
+  const old = await submit(await addUnit())
+  business.referencePrefix = 'SGN'
+  try {
+    const fresh = await submit(await addUnit())
+    const number = (ref: string) => Number(ref.split('-')[2])
+    assert.match(fresh.ref, /^SGN-\d{4}-\d{4}$/)
+    assert.equal(number(fresh.ref), number(old.ref) + 1)
+    assert.deepEqual([(await track(old)).referenceCode, (await track(fresh)).access], [old.ref, 'full'])
+    assert.equal((await app.call('POST', `/api/quote/${old.ref.toLowerCase()}/verify`, { contact: '0712345678' })).body.trackingKey, old.key)
+    assert.equal((await quote(old.id)).status, 200)
+    assert.equal((await answer(old, 'accept', kenyan)).status, 200)
+  } finally {
+    await fixSettings()
   }
 })
 

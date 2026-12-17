@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import Dash from '@/components/ui/Dash'
 import { Facts } from '@/components/ui/Ledger'
-import { clientNames, dateTime } from '@/lib/format'
+import { CLIENT_TYPES, clientNames, dateTime } from '@/lib/format'
 import type { BookingDetail } from '@/lib/types'
 import PhoneLinks from './PhoneLinks'
 
@@ -22,7 +22,9 @@ export default function ClientStrip({ booking: b }: { booking: BookingDetail }) 
       {open && (
         <Facts className="mt-3 border-t border-line pt-3" items={[
           ['Email', <a key="email" className="link" href={`mailto:${b.clientEmail}`}>{b.clientEmail}</a>],
-          ['KRA PIN', b.kraPin ?? <Dash />],
+          ...(b.clientType ? [['Client type', CLIENT_TYPES[b.clientType]] as [string, string]] : []),
+          ['KRA PIN', b.kraPin ?? <Dash label={b.totalQuoteAmount === null || b.status === 'QUOTED' ? 'Asked when they accept' : undefined} />],
+          ...(b.taxReference ? [[b.clientType === 'TAX_EXEMPT' ? 'Exemption certificate' : 'Tax or company number', b.taxReference] as [string, string]] : []),
           ['Requested', dateTime(b.createdAt)],
           ['Terms accepted', b.termsAcceptedAt ? `${dateTime(b.termsAcceptedAt)} (${b.termsVersion ?? 'version not recorded'})` : <Dash />],
         ]} />

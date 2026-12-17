@@ -11,10 +11,11 @@ import { poolConfig } from '../lib/prisma-config'
  * prints the exact commands that bring the two back in line.
  */
 const MIGRATIONS = readdirSync(join(__dirname, '../../prisma/migrations')).filter((name) => /^\d{14}_/.test(name)).sort()
-const [INIT, LEASING, DRY_LEASE, INQUIRIES, ITEMS, FIELD_WORK, AGREEMENTS, DELIVERY_LABEL] = MIGRATIONS
+const [INIT, LEASING, DRY_LEASE, INQUIRIES, ITEMS, FIELD_WORK, AGREEMENTS, DELIVERY_LABEL, REVISIONS] = MIGRATIONS
 
 /** Columns that exist only after each migration. */
 const FINGERPRINTS: [migration: string, columns: string[]][] = [
+  [REVISIONS, ['QuoteRevision.snapshot', 'Booking.clientType', 'Booking.quoteOutdatedAt', 'Booking.declinedByClientAt']],
   [DELIVERY_LABEL, ['BookingItem.deliveryLabel']],
   [AGREEMENTS, ['AgreementVersion.contentHash', 'Booking.vatRate', 'Booking.deliveryBasis', 'Booking.breakdownCreditDivisor']],
   [FIELD_WORK, ['BookingItem.paidThroughDate', 'BreakdownLog.resolvedAt', 'SwappedUnit.onSiteTo']],
@@ -104,9 +105,9 @@ async function main() {
         heading('The double-booking index is missing (it is not created by `db push`). Copy the CREATE UNIQUE INDEX statement from prisma/migrations/20261217090000_booking_items/migration.sql into the SQL editor and run it.')
         return
       }
-      const locks = await db.query(`select 1 from pg_trigger where tgname in ('AgreementVersion_locked', 'AgreementVersion_not_emptied', 'Booking_accepted_agreement')`)
-      if (locks.rowCount !== 3) {
-        heading('The locks on accepted agreements are missing (they are not created by `db push`). Copy the CREATE FUNCTION and CREATE TRIGGER statements from prisma/migrations/20261219090000_agreements_and_quote_rules/migration.sql into the SQL editor and run them.')
+      const locks = await db.query(`select 1 from pg_trigger where tgname in ('AgreementVersion_locked', 'AgreementVersion_not_emptied', 'Booking_accepted_agreement', 'QuoteRevision_kept')`)
+      if (locks.rowCount !== 4) {
+        heading('The locks on accepted agreements and quote versions are missing (they are not created by `db push`). Copy the CREATE FUNCTION and CREATE TRIGGER statements from prisma/migrations/20261219090000_agreements_and_quote_rules/migration.sql and 20261221090000_quote_revisions/migration.sql into the SQL editor and run them.')
         return
       }
       const staff = await db.query<{ n: number }>('select count(*)::int as n from "StaffUser" where "isActive"')

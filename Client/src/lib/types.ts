@@ -4,6 +4,7 @@ export type ItemStatus = 'PENDING' | 'RESERVED' | 'ON_SITE' | 'RETURNED' | 'CANC
 export type BreakdownCategory = 'MECHANICAL_HYDRAULIC' | 'ELECTRICAL' | 'OPERATOR_SITE_DAMAGE' | 'ROUTINE_SERVICE'
 export type FleetCategory = 'LIGHT_COMMERCIAL' | 'MEDIUM_CARGO' | 'HEAVY_HAULAGE' | 'EARTHMOVING' | 'HEAVY_EXCAVATION'
 export type MeterUnit = 'HOURS' | 'KM'
+export type ClientType = 'KENYAN' | 'FOREIGN' | 'TAX_EXEMPT'
 export type StaffRole = 'ADMIN' | 'OPERATIONS' | 'FINANCE'
 
 export interface Terms {
@@ -36,6 +37,29 @@ export interface PaymentInstructions {
   contact: { phone: string | null; email: string | null }
   /** Set while these details are made up. Show it wherever they are shown. */
   demoNote: string | null
+}
+
+/** What a quote said on the day it was sent. It never changes. */
+export interface QuoteSnapshot {
+  machines: { itemId: string; name: string; plate: string; startDate: string | null; durationMonths: number; monthlyRate: number; mobilizationFee: number; deliveryLabel: string }[]
+  rental: number
+  mobilization: number
+  vatRate: number | null
+  vatAmount: number | null
+  total: number
+  upfrontDue: number
+}
+interface QuoteVersion {
+  number: number
+  sentAt: string
+  /** What is different from the version before, worked out by the server. Empty for the first one. */
+  changes: string[]
+  /** Our explanation, written by staff for the client. */
+  note: string | null
+  snapshot: QuoteSnapshot
+}
+export interface PublicRevision extends QuoteVersion {
+  accepted: { at: string; online: boolean; endedAt: string | null } | null
 }
 
 interface TrackedBase {
@@ -99,6 +123,17 @@ export interface FullBooking extends TrackedBase {
   quotedAt: string | null
   holdExpiresAt: string | null
   closureReason: string | null
+  /** The client turned the quote down. Otherwise a cancellation was ours. */
+  declinedByClient: boolean
+  /** Every quote sent, oldest first. */
+  revisions: PublicRevision[]
+  /** Machines were swapped or removed after the newest quote, and the next one is not out yet. */
+  quoteOutdated: boolean
+  /** The client has said yes to the newest quote, and it still stands. */
+  accepted: boolean
+  hasKraPin: boolean
+  /** False for numbers outside Kenya. Those clients hear from us by email only. */
+  smsUpdates: boolean
   quote: { rental: number; mobilization: number; credits: number; replacementTransport: number; vatRate: number | null; vatAmount: number | null; total: number; upfrontDue: number } | null
   amountPaid: number
   payments: { reference: string; amountKes: number; date: string }[]
@@ -218,6 +253,8 @@ export interface BookingRow {
   totalQuoteAmount: number | null
   amountPaid: number | null
   createdAt: string
+  /** Still QUOTED, and the client has said yes to the newest version. */
+  quoteAccepted: boolean
   items: (BookingItemBase & { fleetItem: Pick<FleetItem, 'id' | 'name' | 'registrationOrAssetCode' | 'category'>; breakdowns: Pick<BreakdownLog, 'reportedAt' | 'lessorFault'>[] })[]
 }
 export interface BookingList {
@@ -257,9 +294,26 @@ export interface BookingItem extends BookingItemBase {
   /** Another booking that has this machine, while this one is still waiting for approval. */
   lockedBy: { id: string; referenceCode: string; status: BookingStatus } | null
 }
+export interface StaffRevision extends QuoteVersion {
+  id: string
+  /** Null for quotes from before versions were kept. */
+  sentBy: { name: string } | null
+  acceptedAt: string | null
+  acceptedVia: 'ONLINE' | 'PHONE' | 'LPO' | null
+  acceptedBy: { name: string } | null
+  /** Who called, or the LPO number. Only staff see this. */
+  acceptanceNote: string | null
+  /** Set when a newer quote, a swap or a removal made this acceptance void. */
+  acceptanceEndedAt: string | null
+}
 export interface BookingDetail extends Omit<BookingRow, 'items'> {
   items: BookingItem[]
+  /** Asked when the quote is accepted. Older bookings have the PIN only. */
+  clientType: ClientType | null
   kraPin: string | null
+  taxReference: string | null
+  revisions: StaffRevision[]
+  declinedByClientAt: string | null
   clientEmail: string
   clientPhone: string | null
   vatEnabled: boolean
@@ -281,7 +335,7 @@ export interface BookingDetail extends Omit<BookingRow, 'items'> {
   changedSinceQuote: boolean
   trackingKey: string
   /** Today's rules: what sending the quote now would fix on this booking, and the limits these forms work within. */
-  currentRules: { vatRate: number; deliveryBasis: 'ONE_WAY' | 'ROUND_TRIP'; deliveryTerm: string; breakdownCreditDivisor: number; maxHireMonths: number; reminderDays: number }
+  currentRules: { vatRate: number; deliveryBasis: 'ONE_WAY' | 'ROUND_TRIP'; deliveryTerm: string; breakdownCreditDivisor: number; minHireMonths: number; maxHireMonths: number; reminderDays: number }
   nextStatuses: BookingStatus[]
 }
 

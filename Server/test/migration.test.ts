@@ -126,11 +126,52 @@ test('machines already quoted keep the delivery line they show today, and their 
   }
   const all = () => Promise.all([query('SELECT * FROM "Booking" ORDER BY id'), query<Record<string, unknown>>('SELECT * FROM "BookingItem" ORDER BY id')])
   const [bookings, items] = await all()
-  await migrate(7)
+  await migrate(7, 8)
   const [bookingsAfter, itemsAfter] = await all()
   assert.deepEqual(itemsAfter.map((i) => i.deliveryLabel), ['One-way low-bed delivery', 'One-way delivery', 'Low-bed delivery and collection', 'Delivery and collection', 'Delivery', null])
   assert.deepEqual(bookingsAfter, bookings)
   assert.deepEqual(itemsAfter.map(({ deliveryLabel, ...rest }) => rest), items, 'nothing else changed')
+})
+
+test('every quoted booking gets a version 1 with the figures it has, and nothing else moves', async () => {
+  await resetDatabase()
+  await migrate(0, 8)
+  await query(`INSERT INTO "AgreementVersion" VALUES ('DL-T', 'today', '[]', '[]', 'x')`)
+  // status, VAT, whether a machine was swapped after the quote
+  const cases = [['PENDING_REVIEW', false, false], ['QUOTED', true, false], ['QUOTED', false, true], ['APPROVED', true, false], ['ACTIVE', false, false], ['CANCELLED', true, false]] as const
+  for (const [n, [status, vat, swapped]] of cases.entries()) {
+    const quoted = status !== 'PENDING_REVIEW'
+    for (const m of [0, 1]) await query(`INSERT INTO "FleetItem" (id, name, category, "registrationOrAssetCode", "monthlyRateKes", "updatedAt") VALUES ($1, 'Canter', 'MEDIUM_CARGO', $1, 333333, now())`, [`u${n}${m}`])
+    const net = 333_333 * 3 * 2 + 10_000
+    const vatAmount = vat ? Math.round(net * 0.16) : 0
+    await query(`INSERT INTO "Booking" (id, "referenceCode", status, "clientName", "companyName", "clientEmail", "siteLocation", "kraPin", "vatEnabled", "vatRate", "vatAmount", "totalQuoteAmount", "deliveryBasis", "breakdownCreditDivisor", "quotedAt", "termsVersion", "updatedAt")
+      VALUES ($1, $2, $3::"BookingStatus", 'K', 'K Ltd', 'k@x.co', 'Ruiru', 'P051234567X', $4, $5, $6, $7, $8::"DeliveryBasis", $9, $10, 'DL-T', now())`,
+      [`b${n}`, `LGS-2026-000${n}`, status, vat, vat ? 0.16 : null, vat ? vatAmount : null, quoted ? net + vatAmount : null, quoted ? 'ONE_WAY' : null, quoted ? 30 : null, quoted ? '2026-12-01T08:00:00Z' : null])
+    for (const m of [0, 1]) {
+      await query(`INSERT INTO "BookingItem" (id, "bookingId", "fleetItemId", position, "durationMonths", "startDate", "monthlyRateSnapshot", "mobilizationFee", "deliveryLabel", "updatedAt") VALUES ($1, $2, $3, $4, 3, '2026-12-20T21:00:00Z', 333333, $5, $6, now())`,
+        [`i${n}${m}`, `b${n}`, `u${n}${m}`, m, quoted ? 5_000 : null, quoted ? 'One-way delivery' : null])
+    }
+    if (swapped) await query(`INSERT INTO "AuditLog" (id, "bookingId", action, "createdAt") VALUES ('a', $1, 'MACHINE_SWAPPED', '2026-12-02T08:00:00Z')`, [`b${n}`])
+  }
+  const all = () => Promise.all([query<Record<string, unknown>>('SELECT * FROM "Booking" ORDER BY id'), query('SELECT * FROM "BookingItem" ORDER BY id')])
+  const [bookings, items] = await all()
+  await migrate(8, 9)
+  const [after, itemsAfter] = await all()
+  assert.deepEqual(after.map(({ clientType, taxReference, quoteOutdatedAt, declinedByClientAt, ...rest }) => rest), bookings)
+  assert.deepEqual(itemsAfter, items)
+  assert.deepEqual(after.map((b) => [b.clientType, b.declinedByClientAt, b.quoteOutdatedAt !== null]), cases.map(([, , swapped]) => [null, null, swapped]))
+
+  const versions = await query<{ bookingId: string; number: number; snapshot: Record<string, unknown>; changes: unknown[]; acceptedAt: null; quotedAt: Date; sentAt: Date }>('SELECT r.*, b."quotedAt" FROM "QuoteRevision" r JOIN "Booking" b ON b.id = r."bookingId" ORDER BY "bookingId"')
+  assert.deepEqual(versions.map((v) => [v.bookingId, v.number, v.changes, v.acceptedAt]), [1, 2, 3, 4, 5].map((n) => [`b${n}`, 1, [], null]))
+  // The same figures the server works out when it sends a quote.
+  const { snapshotOf } = await import('../src/lib/quote-revisions')
+  const [{ start }] = await query<{ start: string }>(`SELECT to_char("startDate", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS start FROM "BookingItem" LIMIT 1`)
+  const line = (n: number, m: number) => ({ id: `i${n}${m}`, removedAt: null, startDate: new Date(start), durationMonths: 3, monthlyRateSnapshot: 333_333, mobilizationFee: 5_000, deliveryLabel: 'One-way delivery', fleetItem: { name: 'Canter', registrationOrAssetCode: `u${n}${m}` } })
+  for (const v of versions) {
+    const n = Number(v.bookingId[1])
+    assert.deepEqual(v.snapshot, snapshotOf([line(n, 0), line(n, 1)], { vatRate: cases[n][1] ? 0.16 : null, deliveryBasis: 'ONE_WAY', breakdownCreditDivisor: 30 }))
+    assert.deepEqual(v.sentAt, v.quotedAt)
+  }
 })
 
 test('a new database gets no legacy schema', async () => {

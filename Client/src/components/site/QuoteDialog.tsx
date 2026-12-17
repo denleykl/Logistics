@@ -8,17 +8,13 @@ import { Ledger, LedgerRow } from '@/components/ui/Ledger'
 import Notice from '@/components/ui/Notice'
 import { capitalise, isoDay, kes, months } from '@/lib/format'
 import { previewQuote } from '@/lib/pricing'
-import { quoteList } from '@/lib/quote-list'
+import { quoteDraft, quoteList, type Client, type Dates } from '@/lib/quote-list'
 import { RequestError, send } from '@/lib/request'
 import type { CatalogItem, Site, Terms } from '@/lib/types'
 import TermsDocument from './TermsDocument'
 
-const EMPTY = { clientName: '', companyName: '', kraPin: '', clientEmail: '', clientPhone: '', siteLocation: '' }
-type Client = typeof EMPTY
-interface Dates {
-  startDate: string
-  durationMonths: number
-}
+/** The numbers our SMS reach: 0712..., 0110..., +254712... */
+const KENYAN_PHONE = /^(?:\+?254|0)?[17]\d{8}$/
 
 interface Props {
   machines: CatalogItem[]
@@ -30,13 +26,12 @@ interface Props {
 /** One request for one or several machines. Each has its own dates; everything else is asked once. */
 export default function QuoteDialog({ machines, terms, site, onClose }: Props) {
   const { rules: limits, delivery } = site
-  const [client, setClient] = useState<Client>(EMPTY)
-  const [dates, setDates] = useState<Record<string, Dates>>({})
+  const { client, dates } = quoteDraft.use()
   const [accepted, setAccepted] = useState(false)
   const [readingTerms, setReadingTerms] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<RequestError | null>(null)
-  const [result, setResult] = useState<{ referenceCode: string; trackingKey: string; what: string } | null>(null)
+  const [result, setResult] = useState<{ referenceCode: string; trackingKey: string; what: string; client: Client } | null>(null)
   const formRef = useRef<HTMLFormElement>(null)
   const [today] = useState(() => isoDay(new Date()))
 
@@ -47,16 +42,22 @@ export default function QuoteDialog({ machines, terms, site, onClose }: Props) {
 
   // In an effect, so the thank-you is already on screen when the machines go.
   useEffect(() => {
-    if (result) quoteList.clear()
+    if (!result) return
+    quoteList.clear()
+    quoteDraft.clear()
   }, [result])
 
   const set = (key: keyof Client) => ({
     value: client[key],
-    onChange: (e: { target: { value: string } }) => setClient((c) => ({ ...c, [key]: e.target.value })),
+    onChange: (e: { target: { value: string } }) => quoteDraft.setClient({ [key]: e.target.value }),
   })
   const noDates: Dates = { startDate: '', durationMonths: limits.minHireMonths }
-  const datesOf = (id: string) => dates[id] ?? noDates
-  const setDatesOf = (id: string, change: Partial<Dates>) => setDates((d) => ({ ...d, [id]: { ...(d[id] ?? noDates), ...change } }))
+  const datesOf = (id: string): Dates => {
+    const { startDate, durationMonths } = dates[id] ?? noDates
+    // A draft can be left open overnight, or be older than a change of rules.
+    return { startDate: startDate < today ? '' : startDate, durationMonths: Math.min(limits.maxHireMonths, Math.max(limits.minHireMonths, durationMonths)) }
+  }
+  const setDatesOf = (id: string, change: Partial<Dates>) => quoteDraft.setDates({ [id]: { ...datesOf(id), ...change } })
   const fieldError = (key: string) => error?.fields[key]
 
   async function submit(event: FormEvent) {
@@ -70,7 +71,7 @@ export default function QuoteDialog({ machines, terms, site, onClose }: Props) {
         termsAccepted: accepted,
         termsVersion: terms.version,
       })
-      setResult({ ...sent, what: machines.length === 1 ? `the ${machines[0].name}` : `all ${machines.length} machines` })
+      setResult({ ...sent, client, what: machines.length === 1 ? `the ${machines[0].name}` : `all ${machines.length} machines` })
     } catch (e) {
       setError(e as RequestError)
     } finally {
@@ -83,8 +84,8 @@ export default function QuoteDialog({ machines, terms, site, onClose }: Props) {
       <Dialog title="Thank you. We have your request" onClose={onClose} variant="narrow">
         <p>Your booking reference is</p>
         <p className="display tabular my-2 text-4xl">{result.referenceCode}</p>
-        <p className="text-muted">We have also sent it to {client.clientEmail} and {client.clientPhone}. Next, we work out delivery to {client.siteLocation} and send you the full price.</p>
-        <Notice className="mt-5">There is nothing to pay now. Once you are happy with the quote, tell us and we will reserve {result.what} for you. Until then, other people can still book {result.what.startsWith('all') ? 'them' : 'it'}.</Notice>
+        <p className="text-muted">We have also sent it to {result.client.clientEmail}{KENYAN_PHONE.test(result.client.clientPhone.replace(/[\s\-()]/g, '')) && ` and ${result.client.clientPhone}`}. Next, we work out delivery to {result.client.siteLocation} and send you the full price.</p>
+        <Notice className="mt-5">There is nothing to pay now. Once you accept the quote, we will reserve {result.what} for you. Until then, other people can still book {result.what.startsWith('all') ? 'them' : 'it'}.</Notice>
         <div className="mt-6 flex flex-wrap gap-3">
           <Link href={`/quote/${result.referenceCode}?k=${result.trackingKey}`} className="btn btn-primary">Follow this request</Link>
           <button type="button" onClick={onClose} className="btn btn-plain">Back to the fleet</button>
@@ -133,7 +134,7 @@ export default function QuoteDialog({ machines, terms, site, onClose }: Props) {
                       <select value={datesOf(m.id).durationMonths} onChange={(e) => setDatesOf(m.id, { durationMonths: Number(e.target.value) })}>{Array.from({ length: limits.maxHireMonths - limits.minHireMonths + 1 }, (_, n) => limits.minHireMonths + n).map((n) => <option key={n} value={n}>{months(n)}</option>)}</select>
                     </Field>
                   </div>
-                  {i === 0 && canCopyDates && <button type="button" className="link mt-3 text-[0.9375rem] font-semibold" onClick={() => setDates(Object.fromEntries(machines.map((other) => [other.id, firstDates])))}>Use these dates for every machine</button>}
+                  {i === 0 && canCopyDates && <button type="button" className="link mt-3 text-[0.9375rem] font-semibold" onClick={() => quoteDraft.setDates(Object.fromEntries(machines.map((other) => [other.id, firstDates])))}>Use these dates for every machine</button>}
                 </li>
               )
             })}
@@ -147,9 +148,8 @@ export default function QuoteDialog({ machines, terms, site, onClose }: Props) {
           <legend className="title mb-3 text-lg">About you</legend>
           <Field label="Your name" error={fieldError('clientName')}><input autoComplete="name" {...set('clientName')} /></Field>
           <Field label="Company name" error={fieldError('companyName')}><input autoComplete="organization" {...set('companyName')} /></Field>
-          <Field label="Phone" hint="We will text you updates here." error={fieldError('clientPhone')}><input type="tel" autoComplete="tel" placeholder="0712 345 678" {...set('clientPhone')} /></Field>
+          <Field label="Phone" hint={client.clientPhone.trim().startsWith('+') && !client.clientPhone.trim().startsWith('+254') ? 'We will send your updates by email. Our texts reach Kenyan numbers only.' : 'We will text you updates here. Outside Kenya? Start with + and your country code.'} error={fieldError('clientPhone')}><input type="tel" autoComplete="tel" placeholder="0712 345 678" {...set('clientPhone')} /></Field>
           <Field label="Email" error={fieldError('clientEmail')}><input type="email" autoComplete="email" {...set('clientEmail')} /></Field>
-          <Field label="KRA PIN" hint="We need this for your invoice. It looks like P051234567X." error={fieldError('kraPin')}><input autoComplete="off" autoCapitalize="characters" maxLength={14} className="uppercase" {...set('kraPin')} /></Field>
         </fieldset>
 
         <section aria-labelledby="estimate" className="bg-paper px-5 py-4">

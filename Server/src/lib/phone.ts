@@ -8,7 +8,10 @@ export function normalizeKenyanPhone(input: string): string | null {
   return match ? `+254${match[1]}` : null
 }
 
-/** For callbacks, where a WhatsApp number may be from anywhere: Kenyan formats as above, or +<country code>. */
+/** Our SMS reach Kenyan numbers only. Everyone else hears from us by email. */
+export const isKenyan = (phone: string) => phone.startsWith('+254')
+
+/** For clients and callers from anywhere: Kenyan formats as above, or +<country code>. */
 export function normalizeAnyPhone(input: string): string | null {
   const kenyan = normalizeKenyanPhone(input)
   if (kenyan) return kenyan

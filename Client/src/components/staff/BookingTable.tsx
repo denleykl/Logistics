@@ -23,6 +23,8 @@ function byUrgency({ status, items, total }: BookingGroup): BookingRow[] {
   const urgency: Partial<Record<BookingStatus, (b: BookingRow) => number>> = {
     PENDING_REVIEW: (b) => time(b.createdAt),
     PAID: (b) => time(firstStart(b)),
+    // Accepted ones wait on us.
+    QUOTED: (b) => (b.quoteAccepted ? 0 : 1),
     APPROVED: (b) => time(b.holdExpiresAt),
     OVERDUE: (b) => time(nextEnd(b)),
     ACTIVE: (b) => time(nextEnd(b)),
@@ -54,6 +56,7 @@ function KeyDate({ b, now }: { b: BookingRow; now: number }) {
     return <>{b.items.length > 1 ? 'Next ends' : 'Ends'} {date(ends)}<br /><span className={left <= 7 ? 'font-semibold text-amber-text' : 'text-muted'}>{days(left)} left</span></>
   }
   if (b.status === 'COMPLETED' || b.status === 'REJECTED' || b.status === 'CANCELLED') return <span className="text-muted">Requested<br />{date(b.createdAt)}</span>
+  if (b.quoteAccepted) return <><span className="font-semibold text-emerald">Accepted</span><br /><span className="text-muted">Ready to approve</span></>
   const start = firstStart(b)
   return start ? <>Wanted from<br />{date(start)}</> : <Dash label="No start date" />
 }

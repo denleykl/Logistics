@@ -4,7 +4,7 @@ import BookingView from '@/components/site/BookingView'
 import TrackForm from '@/components/site/TrackForm'
 import Notice from '@/components/ui/Notice'
 import { readApi } from '@/lib/api-server'
-import { readSite } from '@/lib/site'
+import { readSite, usableSite } from '@/lib/site'
 import type { Site, TrackedBooking } from '@/lib/types'
 
 export const metadata: Metadata = { title: 'Your booking', robots: { index: false, follow: false } }
@@ -14,12 +14,16 @@ type Props = PageProps<'/quote/[referenceCode]'>
 async function Booking({ params, searchParams }: Props) {
   const { referenceCode } = await params
   const { k } = await searchParams
+  const trackingKey = typeof k === 'string' && /^[\w-]{1,64}$/.test(k) ? k : ''
   const details = readApi<Site>('/api/site')
   const { data, error } = await readApi<TrackedBooking>(`/api/quote/${encodeURIComponent(decodeURIComponent(referenceCode))}`, {
-    headers: typeof k === 'string' && /^[\w-]{1,64}$/.test(k) ? { 'X-Tracking-Key': k } : {},
+    headers: trackingKey ? { 'X-Tracking-Key': trackingKey } : {},
   })
   // Asked for now rather than taken from the kept copy, because a printed quote must carry today's contacts.
-  if (data) return <BookingView booking={data} business={(await details).data?.business ?? (await readSite())!.business} />
+  if (data) {
+    const business = usableSite((await details).data)?.business ?? (await readSite())?.business
+    return business ? <BookingView booking={data} business={business} trackingKey={trackingKey} /> : null
+  }
   if (error === 404) {
     return (
       <>

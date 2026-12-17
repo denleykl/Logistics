@@ -73,7 +73,7 @@ export const copy = {
     steps: [
       { title: 'Choose your machine', text: 'Pick one from the fleet, or describe the work and we will suggest one.' },
       { title: 'Check your quote', text: 'It shows the monthly rate, {delivery}, and VAT where it applies.' },
-      { title: 'Confirm the booking', text: 'Reply with your LPO or call us, and we reserve the machine.' },
+      { title: 'Confirm the booking', text: 'Accept the quote online, send your LPO or call us, and we reserve the machine.' },
       { title: 'Pay the first month and delivery', text: 'By M-Pesa or bank transfer. We confirm every payment by email and SMS.' },
       { title: 'Receive the machine', text: 'We go over it with your team on site before we hand it over.' },
     ],

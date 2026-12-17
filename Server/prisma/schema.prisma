@@ -65,6 +65,19 @@ enum DeliveryBasis {
   ROUND_TRIP /// the trip to site and back
 }
 
+/// Decides which tax number we ask for. Chosen when the client accepts a quote.
+enum ClientType {
+  KENYAN
+  FOREIGN
+  TAX_EXEMPT
+}
+
+enum AcceptanceChannel {
+  ONLINE /// the client, on the booking page
+  PHONE /// told to staff, who recorded it
+  LPO /// a purchase order, recorded by staff
+}
+
 enum MeterUnit {
   HOURS
   KM
@@ -124,9 +137,11 @@ model Booking {
 
   clientName   String
   companyName  String
-  kraPin       String? // required by the API; null only on rows migrated from the old schema
+  clientType   ClientType? // null until a quote is accepted, and on older bookings
+  kraPin       String? // asked for when a quote is accepted; needed for KENYAN
+  taxReference String? // a foreign tax number or an exemption certificate, if the client gave one
   clientEmail  String
-  clientPhone  String? // E.164; required by the API; null only on migrated rows
+  clientPhone  String? // E.164; required by the API; null only on migrated rows. Only +254 gets SMS
   siteLocation String
 
   // Totals for every machine together. Set when a quote is sent, and kept in step when a machine is
@@ -158,10 +173,15 @@ model Booking {
   closureReason String? // shown to the client on REJECTED / CANCELLED
 
   quotedAt      DateTime?
+  /// A machine was swapped or removed after the quote went out. Cleared by the next quote.
+  quoteOutdatedAt DateTime?
+  /// The client turned the quote down. The status is CANCELLED, and closureReason is in their words.
+  declinedByClientAt DateTime?
   approvedAt    DateTime?
   holdExpiresAt DateTime?
   completedAt   DateTime? // the last machine came back
 
+  revisions QuoteRevision[]
   payments  Payment[]
   auditLogs AuditLog[]
 
@@ -169,6 +189,36 @@ model Booking {
   updatedAt DateTime @updatedAt
 
   @@index([status, createdAt])
+}
+
+/// One official quote as it was sent: version 1, 2, 3... A trigger (see migration) refuses any change to
+/// what was sent. The client's answer can be added once, and ended once, when a newer quote replaces it.
+model QuoteRevision {
+  id        String   @id @default(cuid())
+  bookingId String
+  booking   Booking  @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  number    Int
+  /// Every machine, price and rule on the quote. See Snapshot in src/lib/quote-revisions.ts.
+  snapshot  Json     @db.Json
+  /// What is different from the version before, as sentences. Worked out, not typed.
+  changes   Json     @db.Json
+  /// Why, in the words of staff. The client sees it.
+  note      String?
+  sentAt    DateTime @default(now())
+  sentById  String?
+  sentBy    StaffUser? @relation("sentBy", fields: [sentById], references: [id], onDelete: SetNull)
+
+  acceptedAt     DateTime?
+  acceptedVia    AcceptanceChannel?
+  /// Who recorded it, when the client did not accept online.
+  acceptedById   String?
+  acceptedBy     StaffUser? @relation("acceptedBy", fields: [acceptedById], references: [id], onDelete: SetNull)
+  /// Staff only: who called, or the LPO number.
+  acceptanceNote String?
+  /// The quote changed afterwards, so this yes no longer counts.
+  acceptanceEndedAt DateTime?
+
+  @@unique([bookingId, number])
 }
 
 /// One machine in a booking, with its own dates, price and handover record.
@@ -308,6 +358,8 @@ model StaffUser {
   payments     Payment[]
   auditLogs    AuditLog[]
   inquiries    Inquiry[]
+  quotesSent     QuoteRevision[] @relation("sentBy")
+  acceptances    QuoteRevision[] @relation("acceptedBy")
   createdAt    DateTime   @default(now())
   updatedAt    DateTime   @default(now()) @updatedAt
 }

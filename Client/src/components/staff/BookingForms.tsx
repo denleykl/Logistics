@@ -4,10 +4,10 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } fr
 import { DialogFooter } from '@/components/ui/Dialog'
 import Field from '@/components/ui/Field'
 import Notice from '@/components/ui/Notice'
-import { BREAKDOWNS, capitalise, date, days, daysBetween, isoDay, kes, meter, months, percent } from '@/lib/format'
+import { BREAKDOWNS, capitalise, CLIENT_TYPES, date, dateTime, days, daysBetween, isoDay, kes, meter, months, percent } from '@/lib/format'
 import { previewQuote } from '@/lib/pricing'
 import { staffSend } from '@/lib/request'
-import type { BookingDetail, BookingItem, BreakdownCategory, Condition, MeterUnit } from '@/lib/types'
+import type { BookingDetail, BookingItem, BreakdownCategory, ClientType, Condition, MeterUnit, StaffRevision } from '@/lib/types'
 import MachineRow from './MachineRow'
 import { useSession } from './StaffShell'
 import { parseNumber, useAction } from './useAction'
@@ -70,21 +70,32 @@ function ActionForm({ title, submit, busyLabel, tone = 'primary', action, disabl
 }
 
 const commas = (amount: number) => amount.toLocaleString('en-KE')
+interface Typed {
+  transport?: string
+  rate?: string
+  startDate?: string
+  months?: number
+}
 const amountProps = { inputMode: 'numeric', autoComplete: 'off', className: 'tabular' } as const
 
-/** Prices every machine on the booking. The monthly rate is set, so the one thing to type is the transport. */
+/**
+ * Prices every machine on the booking. The monthly rate and dates are set, so the one thing to type is the
+ * transport. Sending it again makes a new version, which the client has to accept.
+ */
 export function QuoteForm({ booking: b, now, onOpen, onDone, secondary }: PrimaryProps & RowsProps) {
   const action = useAction()
   const { fieldErrors } = action
   const revising = b.status === 'QUOTED'
   const [applyVat, setApplyVat] = useState(b.vatEnabled)
   // Keyed by unit too, so a machine that is swapped in starts from its own figures.
-  const [typed, setTyped] = useState<Record<string, { transport?: string; rate?: string }>>({})
+  const [typed, setTyped] = useState<Record<string, Typed>>({})
+  const [note, setNote] = useState('')
+  const [today] = useState(() => isoDay(new Date()))
   const lines = b.items.map((item) => {
     const key = `${item.id}:${item.fleetItem.id}`
-    const { transport = commas(item.mobilizationFee ?? item.fleetItem.estimatedMobilizationKes), rate } = typed[key] ?? {}
-    const type = (change: { transport?: string; rate?: string }) => setTyped((t) => ({ ...t, [key]: { ...t[key], ...change } }))
-    return { item, transport, rate, type, mobilizationFee: parseNumber(transport), monthlyRate: rate === undefined ? item.monthlyRateSnapshot : parseNumber(rate) }
+    const { transport = commas(item.mobilizationFee ?? item.fleetItem.estimatedMobilizationKes), rate, startDate, months: length } = typed[key] ?? {}
+    const type = (change: Typed) => setTyped((t) => ({ ...t, [key]: { ...t[key], ...change } }))
+    return { item, transport, rate, type, startDate, length, durationMonths: length ?? item.durationMonths, mobilizationFee: parseNumber(transport), monthlyRate: rate === undefined ? item.monthlyRateSnapshot : parseNumber(rate) }
   })
   // A quote keeps the rules it was sent under. Sending it again takes today's, so say what that changes.
   const { currentRules: rules } = b
@@ -93,25 +104,26 @@ export function QuoteForm({ booking: b, now, onOpen, onDone, secondary }: Primar
     b.deliveryBasis !== rules.deliveryBasis && `The delivery price is described as ${rules.deliveryTerm}.`,
     b.breakdownCreditDivisor !== rules.breakdownCreditDivisor && `A lost day is credited at 1/${rules.breakdownCreditDivisor} of the monthly rate instead of 1/${b.breakdownCreditDivisor}.`,
   ].filter(Boolean)
-  const sums = previewQuote(lines.map((l) => ({ monthlyRate: l.monthlyRate || 0, months: l.item.durationMonths, mobilizationFee: l.mobilizationFee || 0 })), applyVat ? rules.vatRate : null)
+  const sums = previewQuote(lines.map((l) => ({ monthlyRate: l.monthlyRate || 0, months: l.durationMonths, mobilizationFee: l.mobilizationFee || 0 })), applyVat ? rules.vatRate : null)
 
   return (
     <ActionForm
-      title={revising ? 'Revise the quote' : 'Prepare the quote'}
+      title={b.changedSinceQuote ? 'The machines have changed. Send a new quote' : revising ? 'Revise the quote' : 'Prepare the quote'}
       submit={revising ? 'Send revised quote' : 'Send official quote'}
       busyLabel="Sending quote…"
       action={action}
       summary={kes(sums.total)}
       secondary={secondary}
       onSubmit={async () => {
-        await staffSend(`bookings/${b.id}/quote`, 'POST', { items: lines.map((l) => ({ id: l.item.id, monthlyRate: l.monthlyRate, mobilizationFee: l.mobilizationFee })), applyVat })
+        await staffSend(`bookings/${b.id}/quote`, 'POST', { items: lines.map((l) => ({ id: l.item.id, monthlyRate: l.monthlyRate, mobilizationFee: l.mobilizationFee, startDate: l.startDate, durationMonths: l.length })), applyVat, note })
         await onDone()
       }}
     >
+      {revising && <p className="text-[0.9375rem] text-muted">The client gets version {b.revisions.length + 1} and has to accept it.{b.revisions.some((r) => r.acceptedAt) && ' What they accepted before no longer counts.'}</p>}
       {changes.length > 0 && <Notice tone="warning">The rules have changed since this quote went out. If you send it again: {changes.join(' ')}</Notice>}
       <p aria-hidden="true" className="!mb-0 hidden justify-end gap-4 text-sm font-semibold sm:flex"><span className="w-36">Mobilization (KES)</span><span className="w-14" /></p>
       <ul>
-        {lines.map(({ item, transport, rate, type }, i) => {
+        {lines.map(({ item, transport, rate, type, startDate, length }, i) => {
           const rateError = fieldErrors[`items.${i}.monthlyRate`]
           const feeError = fieldErrors[`items.${i}.mobilizationFee`]
           const unit = `${item.fleetItem.name}, ${item.fleetItem.registrationOrAssetCode}`
@@ -123,7 +135,7 @@ export function QuoteForm({ booking: b, now, onOpen, onDone, secondary }: Primar
               now={now}
               onOpen={onOpen}
               onDone={onDone}
-              rate={rate === undefined ? (
+              rate={<>{rate === undefined ? (
                 <p>{kes(item.monthlyRateSnapshot)}/month <button type="button" onClick={() => type({ rate: commas(item.monthlyRateSnapshot) })} className="link ml-1 font-semibold">Edit rate<span className="sr-only"> for {unit}</span></button></p>
               ) : (
                 <p className="mt-1 flex items-center gap-2">
@@ -132,6 +144,15 @@ export function QuoteForm({ booking: b, now, onOpen, onDone, secondary }: Primar
                   {rateError && <span className="font-medium text-red">{rateError}</span>}
                 </p>
               )}
+              {startDate === undefined ? (
+                <p><button type="button" onClick={() => type({ startDate: item.startDate && isoDay(item.startDate) >= today ? isoDay(item.startDate) : '', months: item.durationMonths })} className="link font-semibold">Edit dates<span className="sr-only"> for {unit}</span></button></p>
+              ) : (
+                <p className="mt-1 flex basis-full flex-wrap items-center gap-2">
+                  from <input type="date" min={today} aria-label={`Start date for ${unit}`} aria-invalid={Boolean(fieldErrors[`items.${i}.startDate`])} value={startDate} onChange={(e) => type({ startDate: e.target.value })} className="field field-sm w-36 px-2" />
+                  for <select aria-label={`Length of hire for ${unit}`} value={length} onChange={(e) => type({ months: Number(e.target.value) })} className="field field-sm w-28 px-2">{Array.from({ length: Math.max(rules.maxHireMonths, item.durationMonths) - rules.minHireMonths + 1 }, (_, n) => rules.minHireMonths + n).map((n) => <option key={n} value={n}>{months(n)}</option>)}</select>
+                  {[`items.${i}.startDate`, `items.${i}.durationMonths`].map((key) => fieldErrors[key] && <span key={key} className="font-medium text-red">{fieldErrors[key]}</span>)}
+                </p>
+              )}</>}
               control={
                 <label className="flex-none text-sm font-semibold">
                   <span className="mb-1 block sm:sr-only">Mobilization (KES)<span className="sr-only"> for {unit}</span></span>
@@ -152,20 +173,82 @@ export function QuoteForm({ booking: b, now, onOpen, onDone, secondary }: Primar
         </dl>
       </div>
       <p className="tabular text-sm text-muted">The client pays {kes(sums.upfront)} before delivery: the first month{b.items.length > 1 ? ` and ${rules.deliveryTerm} for every machine` : ` plus ${rules.deliveryTerm}`}.{rules.deliveryBasis === 'ONE_WAY' && ' Quote return collection separately.'}</p>
+      {revising
+        ? <Field label="Why it changed" hint="The client reads this above the new price. What changed is listed for them by itself." error={fieldErrors.note}><textarea rows={2} maxLength={600} value={note} onChange={(e) => setNote(e.target.value)} /></Field>
+        : <OptionalNote label="Note to the client" add="Add a note to the client" value={note} onChange={setNote} error={fieldErrors.note} />}
     </ActionForm>
   )
 }
 
-export function ApproveForm({ booking: b, now, onOpen, onDone, onRevise, secondary }: PrimaryProps & RowsProps & { onRevise: () => void }) {
+interface AnswerProps extends PrimaryProps, RowsProps {
+  onRevise: () => void
+}
+
+/** The quote is out. The client answers on their own page, or staff write down what they said. */
+export function AnswerForm(props: AnswerProps) {
+  const { booking: b, now, onOpen, onDone, onRevise, secondary } = props
+  const action = useAction()
+  const { fieldErrors } = action
+  const [recording, setRecording] = useState(false)
+  const [via, setVia] = useState('PHONE')
+  const [clientType, setClientType] = useState<ClientType>(b.clientType ?? 'KENYAN')
+  const [kraPin, setKraPin] = useState(b.kraPin ?? '')
+  const [taxReference, setTaxReference] = useState(b.taxReference ?? '')
+  const [note, setNote] = useState('')
+  const revision = b.revisions.length
+  const rows = <ul className="!mb-2">{b.items.map((item) => <MachineRow key={item.id} booking={b} item={item} now={now} onOpen={onOpen} onDone={onDone} />)}</ul>
+  const revise = <button type="button" onClick={onRevise} className="link font-semibold whitespace-nowrap">Revise the quote</button>
+
+  if (b.quoteAccepted) return <ApproveForm {...props} />
+  if (!recording) {
+    return (
+      <div className="space-y-4">
+        <h3 className="title text-lg">Waiting for the client to accept</h3>
+        {rows}
+        <p className="border-t border-line pt-3 text-[0.9375rem]">They can accept version {revision} with the link in their email. You can approve once they have. {revise}</p>
+        <DialogFooter>
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">{secondary}<button type="button" onClick={() => setRecording(true)} className="btn btn-primary ml-auto">Accepted by phone or LPO</button></div>
+        </DialogFooter>
+      </div>
+    )
+  }
+  const exemptBlocked = clientType === 'TAX_EXEMPT' && b.vatRate !== null
+  return (
+    <ActionForm title="Record the client’s acceptance" submit="Record acceptance" busyLabel="Recording…" action={action} disabled={exemptBlocked} secondary={<button type="button" onClick={() => setRecording(false)} className="link text-[0.9375rem] font-semibold text-muted">Not yet</button>} onSubmit={async () => {
+      await staffSend(`bookings/${b.id}/acceptance`, 'POST', { revision, via, clientType, kraPin: clientType === 'KENYAN' ? kraPin : '', taxReference: clientType === 'KENYAN' ? '' : taxReference, note })
+      await onDone()
+    }}>
+      <p className="text-[0.9375rem] text-muted">They accepted version {revision}, a total of <strong className="tabular text-ink">{kes(b.totalQuoteAmount ?? 0)}</strong>.</p>
+      <div className="grid gap-x-4 gap-y-3 sm:grid-cols-2">
+        <Field label="How they accepted" error={fieldErrors.via}><select value={via} onChange={(e) => setVia(e.target.value)}><option value="PHONE">By phone</option><option value="LPO">With an LPO</option></select></Field>
+        <Field label={via === 'LPO' ? 'LPO number, and who sent it' : 'Who you spoke to'} hint="Only staff see this." error={fieldErrors.note}><input autoComplete="off" maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} /></Field>
+        <Field label="Client type" error={fieldErrors.clientType}><select value={clientType} onChange={(e) => setClientType(e.target.value as ClientType)}>{Object.entries(CLIENT_TYPES).map(([value, text]) => <option key={value} value={value}>{text}</option>)}</select></Field>
+        {clientType === 'KENYAN'
+          ? <Field label="KRA PIN" hint="For the invoice." error={fieldErrors.kraPin}><input autoComplete="off" maxLength={14} className="uppercase" placeholder="P051234567X" value={kraPin} onChange={(e) => setKraPin(e.target.value)} /></Field>
+          : <Field label={clientType === 'FOREIGN' ? 'Tax or company number' : 'Exemption certificate'} hint="If they gave one." error={fieldErrors.taxReference}><input autoComplete="off" maxLength={60} value={taxReference} onChange={(e) => setTaxReference(e.target.value)} /></Field>}
+      </div>
+      {exemptBlocked && <Notice tone="warning">This quote includes VAT. Check the exemption, then send a quote without VAT for them to accept. {revise}</Notice>}
+    </ActionForm>
+  )
+}
+
+const VIA = { ONLINE: 'online', PHONE: 'by phone', LPO: 'with an LPO' }
+/** "Accepted by phone on 3 Oct 2026, 10:15, recorded by Amina: Spoke to Mr Otieno". For staff only. */
+export function acceptanceText({ acceptedAt, acceptedVia, acceptedBy, acceptanceNote, acceptanceEndedAt }: StaffRevision) {
+  if (!acceptedAt || !acceptedVia) return null
+  return `Accepted ${VIA[acceptedVia]} on ${dateTime(acceptedAt)}${acceptedBy ? `, recorded by ${acceptedBy.name}` : ''}${acceptanceNote ? `: ${acceptanceNote}` : ''}.${acceptanceEndedAt ? ` No longer counts since ${dateTime(acceptanceEndedAt)}, when the quote changed.` : ''}`
+}
+
+function ApproveForm({ booking: b, now, onOpen, onDone, onRevise, secondary }: AnswerProps) {
   const action = useAction()
   const one = b.items.length === 1
   const blocked = b.items.some((i) => i.lockedBy || i.fleetItem.isBlacklisted)
   return (
-    <ActionForm title="Waiting for the client to accept" submit={one ? 'Approve and lock asset' : `Approve and lock ${b.items.length} assets`} busyLabel="Locking…" action={action} disabled={blocked} secondary={secondary} onSubmit={async () => {
+    <ActionForm title="The client has accepted. Ready to approve" submit={one ? 'Approve and lock asset' : `Approve and lock ${b.items.length} assets`} busyLabel="Locking…" action={action} disabled={blocked} secondary={secondary} onSubmit={async () => {
       await staffSend(`bookings/${b.id}/approve`, 'POST', {})
       await onDone()
     }}>
-      {b.changedSinceQuote && <Notice tone="warning">The machines have changed since the client’s quote. Send a revised quote, or approve if they have already agreed.</Notice>}
+      <p className="text-[0.9375rem] font-medium text-emerald [overflow-wrap:anywhere]">{acceptanceText(b.revisions.at(-1)!)}</p>
       <ul className="!mb-2">{b.items.map((item) => <MachineRow key={item.id} booking={b} item={item} now={now} onOpen={onOpen} onDone={onDone} />)}</ul>
       <p className="tabular border-t border-line pt-3 text-[0.9375rem]">
         {blocked ? <span className="font-semibold text-red">{one ? 'This machine' : 'A machine'} is not free, so nothing can be approved yet.</span> : <>Approving reserves {one ? 'the machine' : `all ${b.items.length}`} and asks the client for <strong>{kes(b.upfrontDue)}</strong>.</>}{' '}
@@ -312,7 +395,7 @@ export function ExtendForm({ booking: b, item, onDone, secondary }: MachineFormP
     }}>
       <div className="flex flex-wrap items-end gap-x-5 gap-y-3">
         <Field label="Add" error={action.fieldErrors.months} className="w-36"><select value={count} onChange={(e) => setCount(Number(e.target.value))}>{Array.from({ length: b.currentRules.maxHireMonths }, (_, n) => <option key={n} value={n + 1}>{months(n + 1)}</option>)}</select></Field>
-        <p className="tabular flex-[1_1_16rem] pb-1 text-[0.9375rem]">From {date(item.endDate)}, at {kes(item.monthlyRateSnapshot)} a month{b.vatEnabled && ' plus VAT'}. The new total is <strong>{kes((b.totalQuoteAmount ?? 0) + cost)}</strong>, and the client is told by email and SMS.</p>
+        <p className="tabular flex-[1_1_16rem] pb-1 text-[0.9375rem]">From {date(item.endDate)}, at {kes(item.monthlyRateSnapshot)} a month{b.vatEnabled && ' plus VAT'}. The new total is <strong>{kes((b.totalQuoteAmount ?? 0) + cost)}</strong>, and the client is told.</p>
       </div>
     </ActionForm>
   )
@@ -491,7 +574,7 @@ export function CloseForm({ booking: b, kind, onDone, secondary }: PrimaryProps 
         {b.amountPaid ? <>The client has paid {kes(b.amountPaid)}, so agree a refund with finance. </> : null}
         This cannot be undone.
       </p>
-      <Field label="Reason" hint="The client sees this in their email and SMS." error={fieldErrors.reason}><input value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
+      <Field label="Reason" hint="The client sees this in their email and on their booking page." error={fieldErrors.reason}><input value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
     </ActionForm>
   )
 }

@@ -1,4 +1,4 @@
-import type { BreakdownCategory, MeterUnit } from './types'
+import type { BreakdownCategory, ClientType, MeterUnit } from './types'
 
 const number = new Intl.NumberFormat('en-KE', { maximumFractionDigits: 1 })
 const TIME_ZONE = 'Africa/Nairobi'
@@ -36,6 +36,11 @@ export const days = (n: number) => `${n} ${n === 1 ? 'day' : 'days'}`
 /** Calendar days in Nairobi from one moment to another. Lost days are counted this way, and never as less than 1. */
 export const daysBetween = (from: Date | string, to: Date | string) => Math.round((Date.parse(isoDay(to)) - Date.parse(isoDay(from))) / 86_400_000)
 
+export const CLIENT_TYPES: Record<ClientType, string> = {
+  KENYAN: 'Kenyan business or person',
+  FOREIGN: 'Foreign company or person',
+  TAX_EXEMPT: 'Tax-exempt in Kenya',
+}
 export const BREAKDOWNS: Record<BreakdownCategory, string> = {
   MECHANICAL_HYDRAULIC: 'Mechanical or hydraulic',
   ELECTRICAL: 'Electrical',

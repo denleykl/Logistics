@@ -46,6 +46,10 @@ async function shutdown() {
 process.on('SIGINT', shutdown)
 process.on('SIGTERM', shutdown)
 
+// Texts are cut to fit one segment with a company name and web address of 35 characters together. Longer ones need two, and cost double.
+const branding = business.name.length + config.publicSiteUrl.length
+if (branding > 35) console.warn(`[sms] The company name and PUBLIC_SITE_URL have ${branding} characters together. Above 35, SMS with a booking link cost double.`)
+
 if (business.demo) console.warn('[settings] Running with made-up contact and payment details. A real company sets its own in content/business.ts.')
 else if (!business.payments.paybill && !business.payments.bankAccountNumber) console.warn('[settings] No payment details set: quotes will ask clients to wait until you send them.')
 

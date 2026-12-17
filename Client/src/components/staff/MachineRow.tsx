@@ -64,7 +64,7 @@ function SwapPanel({ booking, item, onDone, onCancel }: PanelProps) {
       {!options && !loadError && <p className="text-muted" role="status">Looking for free machines…</p>}
       {options?.length === 0 && <p>No other machine of this type is free right now.</p>}
       {options && options.length > 0 && (
-        <Field label="Swap for" hint={item.mobilizationFee === null ? 'It takes the new machine’s own monthly rate.' : 'The price already quoted stays the same. Revise the quote to change it.'}>
+        <Field label="Swap for" hint={item.mobilizationFee === null ? 'It takes the new machine’s own monthly rate.' : 'The price already quoted stays the same. The client then needs a new quote to accept.'}>
           <select value={choice} onChange={(e) => setChoice(e.target.value)}>
             <option value="">Choose a free machine…</option>
             {options.map((u) => <option key={u.id} value={u.id}>{u.name}, {u.registrationOrAssetCode} ({kes(u.monthlyRateKes)} a month)</option>)}
@@ -95,7 +95,7 @@ function RemovePanel({ booking, item, onDone, onCancel }: PanelProps) {
   return (
     <div className="mt-3 space-y-3 bg-fog p-3.5">
       {formError && <Notice tone="error">{formError}</Notice>}
-      <p>{reserved ? 'It goes back on the public catalog, the total comes down, and the client is told why.' : `The rest of the booking carries on without it${booking.totalQuoteAmount === null ? '.' : ', and the total comes down.'}`}</p>
+      <p>{reserved ? 'It goes back on the public catalog, the total comes down, and the client is told why.' : `The rest of the booking carries on without it${booking.totalQuoteAmount === null ? '.' : ', and the total comes down. The client then needs a new quote to accept.'}`}</p>
       {reserved && (
         <form ref={formRef} noValidate onSubmit={(e) => {
           e.preventDefault()

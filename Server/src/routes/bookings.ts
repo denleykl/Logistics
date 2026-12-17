@@ -2,17 +2,18 @@ import type { BookingStatus, Prisma } from '@prisma/client'
 import { Router, type Response } from 'express'
 import { nextPayment, paidThrough } from '../lib/billing'
 import {
-  approve, canTransition, close, extendLease, handOver, holdersOf, isLate, removeMachine, reportBreakdown, resolveBreakdown, sendQuote,
+  acceptQuote, approve, canTransition, close, extendLease, handOver, holdersOf, isLate, removeMachine, reportBreakdown, resolveBreakdown, sendQuote,
   swapMachine, takeBack, verifyPayment, withItems, type Resolution,
 } from '../lib/booking-state-machine'
 import { deliveryOf } from '../lib/delivery'
 import { notFound } from '../lib/errors'
 import { inBackground, notifyClient } from '../lib/notifications'
+import { isAccepted } from '../lib/quote-revisions'
 import { adjustments, liveItems, upfrontDue } from '../lib/pricing'
 import { prisma } from '../lib/prisma'
 import { trackingKey } from '../lib/tracking'
 import {
-  breakdownSchema, closeSchema, extendSchema, handoverSchema, listBookingsSchema, notesSchema, paymentSchema, removeSchema, replaceSchema, resolveSchema,
+  breakdownSchema, closeSchema, recordAcceptanceSchema, extendSchema, handoverSchema, listBookingsSchema, notesSchema, paymentSchema, removeSchema, replaceSchema, resolveSchema,
   returnSchema, sendQuoteSchema, swapSchema,
 } from '../lib/validation'
 import { rules } from '../settings'
@@ -52,6 +53,7 @@ router.get('/', async (req, res) => {
             breakdowns: { where: { resolvedAt: null }, select: { reportedAt: true, lessorFault: true } },
           },
         },
+        revisions: { orderBy: { number: 'desc' }, take: 1, select: { number: true, acceptedAt: true, acceptanceEndedAt: true } },
       },
       orderBy: { createdAt: 'desc' },
       skip: (page - 1) * PAGE_SIZE,
@@ -61,7 +63,7 @@ router.get('/', async (req, res) => {
     prisma.booking.groupBy({ by: ['status'], where: search, _count: true }),
   ])
   const counts = Object.fromEntries(groups.map((g) => [g.status, g._count])) as Partial<Record<BookingStatus, number>>
-  res.json({ items, total, page, pageSize: PAGE_SIZE, counts })
+  res.json({ items: items.map(({ revisions, ...b }) => ({ ...b, quoteAccepted: b.status === 'QUOTED' && isAccepted({ revisions }) })), total, page, pageSize: PAGE_SIZE, counts })
 })
 
 router.get('/:id', async (req, res) => {
@@ -69,6 +71,7 @@ router.get('/:id', async (req, res) => {
     where: { id: idOf(req) },
     include: {
       items: { where: { removedAt: null }, ...withItems.items },
+      revisions: { orderBy: { number: 'asc' }, include: { sentBy: { select: { name: true } }, acceptedBy: { select: { name: true } } } },
       payments: { orderBy: { createdAt: 'asc' }, include: { verifiedBy: { select: { name: true } } } },
       auditLogs: { orderBy: { createdAt: 'desc' }, include: { staffUser: { select: { name: true } } } },
     },
@@ -84,13 +87,14 @@ router.get('/:id', async (req, res) => {
     upfrontDue: upfrontDue(booking),
     adjustments: adjustments(booking.items),
     nextPayment: ['PAID', 'ACTIVE', 'OVERDUE'].includes(booking.status) ? nextPayment(booking, now) : null,
+    quoteAccepted: isAccepted(booking),
     // The client is still looking at the old list, until a revised quote goes out.
-    changedSinceQuote: booking.status === 'QUOTED' && booking.auditLogs.some((a) => ['MACHINE_SWAPPED', 'MACHINE_REMOVED'].includes(a.action) && a.createdAt > booking.quotedAt!),
+    changedSinceQuote: booking.quoteOutdatedAt !== null,
     trackingKey: trackingKey(booking.referenceCode),
     /** Today's rules: what sending the quote now would fix on this booking, and the limits the staff forms work within. */
     currentRules: {
       vatRate: rules.vatRate, deliveryBasis: rules.deliveryBasis, deliveryTerm: deliveryOf(rules).term, breakdownCreditDivisor: rules.breakdownCreditDivisor,
-      maxHireMonths: rules.maxHireMonths, reminderDays: rules.reminderDays,
+      minHireMonths: rules.minHireMonths, maxHireMonths: rules.maxHireMonths, reminderDays: rules.reminderDays,
     },
     nextStatuses: targets.filter((t) => canTransition(booking.status, t)),
   })
@@ -112,6 +116,13 @@ router.post('/:id/items/:itemId/remove', async (req, res) => {
   const { booking, item, released } = await removeMachine(idOf(req), itemIdOf(req), staffOf(res).id, { reason })
   // Once a machine was reserved for the client, they are told it no longer is.
   if (released) inBackground(notifyClient('MACHINE_REMOVED', booking, { items: [item], reason }))
+  res.json(booking)
+})
+
+/** The client said yes by phone or sent an LPO. */
+router.post('/:id/acceptance', async (req, res) => {
+  const booking = await acceptQuote(idOf(req), { ...recordAcceptanceSchema.parse(req.body ?? {}), staffUserId: staffOf(res).id })
+  inBackground(notifyClient('QUOTE_ACCEPTED', booking))
   res.json(booking)
 })
 

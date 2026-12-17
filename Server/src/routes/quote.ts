@@ -1,18 +1,19 @@
-import { Router } from 'express'
+import { Router, type Request } from 'express'
 import { rateLimit } from 'express-rate-limit'
 import { acceptedAgreement, liveAgreement } from '../lib/agreements'
 import { nextPayment, paidThrough } from '../lib/billing'
-import { isLate, loadBooking, LOCKING_ITEM_STATUSES, PAYABLE_STATUSES, withItems } from '../lib/booking-state-machine'
+import { acceptQuote, declineQuote, isLate, loadBooking, LOCKING_ITEM_STATUSES, PAYABLE_STATUSES, withItems } from '../lib/booking-state-machine'
 import { deliveryLabel, deliveryOf, quotedLabel } from '../lib/delivery'
 import { conflict, HttpError, notFound } from '../lib/errors'
 import { inBackground, notifyClient, notifyStaff } from '../lib/notifications'
-import { normalizeKenyanPhone } from '../lib/phone'
+import { isKenyan, normalizeAnyPhone } from '../lib/phone'
 import { paymentInstructions } from '../lib/payment-instructions'
 import { adjustments, calculateQuote, liveItems, upfrontDue } from '../lib/pricing'
 import { prisma } from '../lib/prisma'
+import { currentRevision, isAccepted, publicRevisions } from '../lib/quote-revisions'
 import { nextReferenceCode } from '../lib/reference'
 import { isValidTrackingKey, trackingKey } from '../lib/tracking'
-import { quoteRequestSchema } from '../lib/validation'
+import { acceptSchema, declineSchema, quoteRequestSchema } from '../lib/validation'
 import { rules } from '../settings'
 
 const router = Router()
@@ -22,6 +23,7 @@ const limiter = (limit: number, minutes: number, error: string, skipFailedReques
 // Only accepted requests count, so fixing typos in the form never locks anyone out.
 // The catalog itself has no limit.
 const submitLimiter = limiter(10, 60, 'Too many requests from this connection. Try again in an hour, or call us.', true)
+const decisionLimiter = limiter(20, 15, 'Too many tries. Wait a few minutes, or call us.')
 const lookupLimiter = limiter(60, 15, 'Too many lookups. Try again in a few minutes.')
 
 /** Public catalog. Blacklisted units are never returned, not even as unavailable. */
@@ -56,10 +58,12 @@ router.post('/', submitLimiter, async (req, res) => {
     const units = new Map(found.map((u) => [u.id, u]))
     const gone = items.flatMap((i, index) => (units.has(i.fleetItemId) ? [] : [index]))
     if (gone.length) {
+      const names = (await tx.fleetItem.findMany({ where: { id: { in: gone.map((index) => items[index].fleetItemId) } }, select: { name: true, registrationOrAssetCode: true } })).map((u) => `${u.name} (${u.registrationOrAssetCode})`)
+      const taken = names.length ? `the ${names.join(' and the ')}` : 'that machine'
       throw conflict(
         items.length === 1
-          ? 'Someone has just reserved that machine. Please choose another, or call us and we will help you find one.'
-          : `Someone has just reserved ${gone.length === 1 ? 'one of your machines' : `${gone.length} of your machines`}. Take ${gone.length === 1 ? 'it' : 'them'} off your list to send the rest, or call us and we will help you find another.`,
+          ? `Someone has just reserved ${taken}. Please choose another. What you typed here is kept. Or call us and we will help you find one.`
+          : `Someone has just reserved ${taken}. Take ${gone.length === 1 ? 'it' : 'them'} off your list to send the rest, or call us and we will help you find another.`,
         'UNIT_UNAVAILABLE',
         Object.fromEntries(gone.map((index) => [`items.${index}.fleetItemId`, 'Just reserved by someone else.'])),
       )
@@ -138,6 +142,14 @@ router.get('/:referenceCode', lookupLimiter, async (req, res) => {
     quotedAt: b.quotedAt,
     holdExpiresAt: b.status === 'APPROVED' ? b.holdExpiresAt : null,
     closureReason: b.closureReason,
+    declinedByClient: b.declinedByClientAt !== null,
+    revisions: publicRevisions(b),
+    /** Machines were swapped or removed after the newest quote. A new one is on its way. */
+    quoteOutdated: b.quoteOutdatedAt !== null,
+    accepted: isAccepted(b),
+    /** The PIN itself is never sent back. */
+    hasKraPin: b.kraPin !== null,
+    smsUpdates: b.clientPhone !== null && isKenyan(b.clientPhone),
     quote: b.totalQuoteAmount === null ? null : { rental, mobilization, ...adjustments(items), vatRate: b.vatRate, vatAmount: b.vatAmount, total: b.totalQuoteAmount, upfrontDue: upfrontDue(b) },
     amountPaid: b.amountPaid ?? 0,
     nextPayment: b.status === 'ACTIVE' || b.status === 'OVERDUE' ? nextPayment(b, now) : null,
@@ -151,12 +163,36 @@ router.get('/:referenceCode', lookupLimiter, async (req, res) => {
   })
 })
 
+/** The booking behind a private link. Without the right key nobody learns whether the booking exists. */
+async function ownBooking(req: Request) {
+  const referenceCode = normalizeReference(String(req.params.referenceCode))
+  const b = isValidTrackingKey(referenceCode, req.get('x-tracking-key')) ? await prisma.booking.findUnique({ where: { referenceCode }, select: { id: true } }) : null
+  if (!b) throw new HttpError(403, 'Open this booking from the link in our email or SMS to answer the quote.', 'PRIVATE_LINK_NEEDED')
+  return b.id
+}
+
+router.post('/:referenceCode/accept', decisionLimiter, async (req, res) => {
+  const id = await ownBooking(req)
+  const booking = await acceptQuote(id, { ...acceptSchema.parse(req.body ?? {}), via: 'ONLINE', staffUserId: null })
+  inBackground(notifyClient('QUOTE_ACCEPTED', booking))
+  inBackground(notifyStaff('QUOTE_ACCEPTED', booking))
+  res.json({ accepted: true, revision: currentRevision(booking)!.number })
+})
+
+router.post('/:referenceCode/decline', decisionLimiter, async (req, res) => {
+  const id = await ownBooking(req)
+  const booking = await declineQuote(id, declineSchema.parse(req.body ?? {}).reason)
+  inBackground(notifyClient('QUOTE_DECLINED', booking))
+  inBackground(notifyStaff('QUOTE_DECLINED', booking))
+  res.json({ status: booking.status })
+})
+
 /** Exchanges a reference plus the phone or email on the booking for the private key. */
 router.post('/:referenceCode/verify', lookupLimiter, async (req, res) => {
   const referenceCode = normalizeReference(String(req.params.referenceCode))
   const contact = String(req.body?.contact ?? '').trim()
   const b = await prisma.booking.findUnique({ where: { referenceCode }, select: { clientEmail: true, clientPhone: true } })
-  const phone = normalizeKenyanPhone(contact)
+  const phone = normalizeAnyPhone(contact)
   const matches = b && ((phone !== null && phone === b.clientPhone) || contact.toLowerCase() === b.clientEmail.toLowerCase())
   if (!matches) throw new HttpError(404, 'That phone number or email does not match this booking.', 'CONTACT_MISMATCH')
   res.json({ trackingKey: trackingKey(referenceCode) })

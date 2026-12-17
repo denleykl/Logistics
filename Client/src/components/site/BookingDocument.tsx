@@ -5,7 +5,7 @@ import Wordmark from './Wordmark'
 
 /** What the printed page is, judged from how far the booking has got. */
 export function documentName(b: FullBooking) {
-  if (b.status === 'REJECTED' || b.status === 'CANCELLED' || !b.quote) return 'Booking summary'
+  if (b.status === 'REJECTED' || b.status === 'CANCELLED' || !b.quote || b.quoteOutdated) return 'Booking summary'
   return b.payments.length ? 'Payment receipt' : 'Quotation'
 }
 
@@ -25,7 +25,7 @@ export default function BookingDocument({ booking: b, business }: { booking: Ful
     ...m.earlierUnits.map((u) => ({ key: `${m.id}-${u.to}`, at: u.to, text: `${m.registrationOrAssetCode}: in place of ${u.name}, ${u.registrationOrAssetCode}, on site ${date(u.from)} to ${date(u.to)}` })),
     ...m.breakdowns.map((log) => ({ key: log.id, at: log.reportedAt, text: `${m.registrationOrAssetCode}: ${breakdownText(log)}` })),
   ]).sort((x, y) => x.at.localeCompare(y.at))
-  const showPayment = pay && (pay.mpesa || pay.bank) && balance > 0
+  const showPayment = pay && (pay.mpesa || pay.bank) && balance > 0 && !b.quoteOutdated
   return (
     <article className="print-document tabular hidden print:block">
       <header className="flex items-start justify-between gap-8 border-b-4 border-amber pb-5">
@@ -36,7 +36,7 @@ export default function BookingDocument({ booking: b, business }: { booking: Ful
         <div className="text-right">
           <p className="title text-2xl">{documentName(b)}</p>
           <p className="font-bold">{b.referenceCode}</p>
-          <p>{b.quotedAt ? `Quoted ${date(b.quotedAt)}` : `Requested ${date(b.createdAt)}`}</p>
+          <p>{b.quotedAt ? `Quoted ${date(b.quotedAt)}${b.revisions.length > 1 ? `, version ${b.revisions.length}` : ''}` : `Requested ${date(b.createdAt)}`}</p>
         </div>
       </header>
 
@@ -45,7 +45,7 @@ export default function BookingDocument({ booking: b, business }: { booking: Ful
         <div><dt className="text-muted">Delivery site</dt><dd className="font-semibold">{b.siteLocation}</dd></div>
         <div><dt className="text-muted">Hire terms</dt><dd className="font-semibold">Dry lease: machine only</dd><dd>Servicing and insurance included. Operator and fuel by the client.</dd></div>
       </dl>
-      {closed && <p className="mb-6 border-l-4 border-red pl-3 font-semibold">{b.status === 'CANCELLED' ? 'This booking was cancelled.' : 'This request was declined.'} {b.closureReason}</p>}
+      {closed && <p className="mb-6 border-l-4 border-red pl-3 font-semibold">{b.declinedByClient ? 'The client declined this quote.' : b.status === 'CANCELLED' ? 'This booking was cancelled.' : 'This request was declined.'} {b.closureReason}</p>}
 
       <table className="w-full">
         <thead><tr><th>Machine</th><th>Lease</th><th>Monthly rate</th><th>Rental</th><th>{delivery}</th></tr></thead>

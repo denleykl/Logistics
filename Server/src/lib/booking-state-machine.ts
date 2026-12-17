@@ -1,6 +1,6 @@
 import {
-  Prisma, type Booking, type BookingItem, type BookingItemStatus, type BookingStatus, type BreakdownCategory, type BreakdownLog, type FleetItem,
-  type PaymentMethod, type SwappedUnit,
+  Prisma, type AcceptanceChannel, type Booking, type BookingItem, type BookingItemStatus, type BookingStatus, type BreakdownCategory, type BreakdownLog, type ClientType, type FleetItem,
+  type PaymentMethod, type QuoteRevision, type SwappedUnit,
 } from '@prisma/client'
 import { copy, rules } from '../settings'
 import { paidThrough } from './billing'
@@ -9,6 +9,7 @@ import { deliveryLabel } from './delivery'
 import { badRequest, conflict, notFound } from './errors'
 import { calculateQuote, dailyCredit, formatKes, liveItems, upfrontDue, type Line } from './pricing'
 import { prisma } from './prisma'
+import { currentRevision, isAccepted, snapshotOf, whatChanged, type Snapshot } from './quote-revisions'
 
 /**
  * The only place a booking, or a machine in one, changes status. Routes and the expiry worker call
@@ -39,13 +40,13 @@ const DELIVERABLE_STATUSES: BookingStatus[] = ['PAID', 'ACTIVE', 'OVERDUE']
 
 type Tx = Prisma.TransactionClient
 export type ItemWithUnit = BookingItem & { fleetItem: FleetItem; breakdowns: BreakdownLog[]; swaps: (SwappedUnit & { fleetItem: FleetItem })[] }
-export type BookingWithItems = Booking & { items: ItemWithUnit[] }
+export type BookingWithItems = Booking & { items: ItemWithUnit[]; revisions: QuoteRevision[] }
 const itemDetails = {
   fleetItem: true,
   breakdowns: { orderBy: { reportedAt: 'asc' } },
   swaps: { orderBy: { onSiteTo: 'asc' }, include: { fleetItem: true } },
 } satisfies Prisma.BookingItemInclude
-export const withItems = { items: { include: itemDetails, orderBy: [{ position: 'asc' }, { id: 'asc' }] } } satisfies Prisma.BookingInclude
+export const withItems = { items: { include: itemDetails, orderBy: [{ position: 'asc' }, { id: 'asc' }] }, revisions: { orderBy: { number: 'asc' } } } satisfies Prisma.BookingInclude
 
 const label = (status: BookingStatus | BookingItemStatus) => ((copy.labels.statuses as Partial<Record<string, string>>)[status] ?? status.replace('_', ' ')).toLowerCase()
 export const unitLabel = (unit: Pick<FleetItem, 'name' | 'registrationOrAssetCode'>) => `${unit.name} (${unit.registrationOrAssetCode})`
@@ -61,8 +62,9 @@ export async function loadBooking(tx: Tx, bookingId: string): Promise<BookingWit
   const ofItems = { bookingItemId: { in: booking.items.map((i) => i.id) } }
   const breakdowns = await tx.breakdownLog.findMany({ where: ofItems, ...itemDetails.breakdowns })
   const swaps = await tx.swappedUnit.findMany({ where: ofItems, ...itemDetails.swaps })
+  const revisions = await tx.quoteRevision.findMany({ where: { bookingId }, ...withItems.revisions })
   const of = <T extends { bookingItemId: string }>(list: T[], id: string) => list.filter((entry) => entry.bookingItemId === id)
-  return { ...booking, items: booking.items.map((i) => ({ ...i, breakdowns: of(breakdowns, i.id), swaps: of(swaps, i.id) })) }
+  return { ...booking, revisions, items: booking.items.map((i) => ({ ...i, breakdowns: of(breakdowns, i.id), swaps: of(swaps, i.id) })) }
 }
 
 /** Locks the booking row so concurrent actions on it, or on any of its machines, run one after the other. */
@@ -191,11 +193,14 @@ function moveEnd(item: ItemWithUnit, by: { months?: number; days?: number }, now
 /**
  * PENDING_REVIEW | QUOTED -> QUOTED. Needs a price for every machine on the booking. This is the moment the
  * booking takes its own copy of the rules. Only sending the quote again replaces it.
+ *
+ * Each quote sent is kept as a version, with what changed since the one before. A new version ends any
+ * acceptance of the old one, so the client has to say yes again.
  */
 export function sendQuote(
   bookingId: string,
   staffUserId: string,
-  input: { items: { id: string; mobilizationFee: number; monthlyRate?: number }[]; applyVat: boolean },
+  input: { items: { id: string; mobilizationFee: number; monthlyRate?: number; startDate?: Date; durationMonths?: number }[]; applyVat: boolean; note?: string },
 ) {
   return prisma.$transaction(async (tx) => {
     const booking = await lockBooking(tx, bookingId)
@@ -207,17 +212,25 @@ export function sendQuote(
     }
     const lines = items.map((item) => {
       const price = priced.get(item.id)!
-      return { ...item, mobilizationFee: price.mobilizationFee, monthlyRateSnapshot: price.monthlyRate ?? item.monthlyRateSnapshot, deliveryLabel: deliveryLabel(rules.deliveryBasis, item.fleetItem.category) }
+      return { ...item, mobilizationFee: price.mobilizationFee, monthlyRateSnapshot: price.monthlyRate ?? item.monthlyRateSnapshot, startDate: price.startDate ?? item.startDate, durationMonths: price.durationMonths ?? item.durationMonths, deliveryLabel: deliveryLabel(rules.deliveryBasis, item.fleetItem.category) }
     })
-    for (const { id, mobilizationFee, monthlyRateSnapshot, deliveryLabel } of lines) await tx.bookingItem.update({ where: { id }, data: { mobilizationFee, monthlyRateSnapshot, deliveryLabel } })
+    for (const { id, mobilizationFee, monthlyRateSnapshot, startDate, durationMonths, deliveryLabel } of lines) await tx.bookingItem.update({ where: { id }, data: { mobilizationFee, monthlyRateSnapshot, startDate, durationMonths, deliveryLabel } })
     const { deliveryBasis, breakdownCreditDivisor } = rules
     const vatRate = input.applyVat ? rules.vatRate : null
     const quote = calculateQuote(lines, vatRate)
+    const now = new Date()
+    const previous = currentRevision(booking)
+    const snapshot = snapshotOf(lines, { vatRate, deliveryBasis, breakdownCreditDivisor })
+    const changes = previous ? whatChanged(previous.snapshot as unknown as Snapshot, snapshot) : []
+    const acceptanceEnded = await endAcceptance(tx, booking, now)
+    const revision = (previous?.number ?? 0) + 1
+    await tx.quoteRevision.create({ data: { bookingId, number: revision, snapshot: snapshot as unknown as Prisma.InputJsonObject, changes, note: input.note, sentAt: now, sentById: staffUserId } })
     return record(tx, booking, 'QUOTED', {
       action: booking.status === 'QUOTED' ? 'QUOTE_REVISED' : 'QUOTE_SENT',
       staffUserId,
-      data: { vatEnabled: input.applyVat, vatRate, deliveryBasis, breakdownCreditDivisor, vatAmount: quote.vatAmount, totalQuoteAmount: quote.total, quotedAt: new Date() },
+      data: { vatEnabled: input.applyVat, vatRate, deliveryBasis, breakdownCreditDivisor, vatAmount: quote.vatAmount, totalQuoteAmount: quote.total, quotedAt: now, quoteOutdatedAt: null },
       metadata: {
+        revision, changes, ...(input.note ? { note: input.note } : {}), ...(acceptanceEnded ? { acceptanceEnded } : {}),
         machines: lines.map((l) => ({ unit: unitLabel(l.fleetItem), monthlyRate: l.monthlyRateSnapshot, months: l.durationMonths, mobilizationFee: l.mobilizationFee, deliveryLabel: l.deliveryLabel })),
         vatAmount: quote.vatAmount,
         total: quote.total,
@@ -225,6 +238,74 @@ export function sendQuote(
       },
     })
   })
+}
+
+/** The quote is changing, so a yes to it no longer counts. The record of it stays on the version it was given to. */
+async function endAcceptance(tx: Tx, booking: BookingWithItems, now: Date): Promise<boolean> {
+  if (!isAccepted(booking)) return false
+  await tx.quoteRevision.update({ where: { id: currentRevision(booking)!.id }, data: { acceptanceEndedAt: now } })
+  return true
+}
+
+/** For a change to the machines of a quote that is already out: the client needs a new one before anything else happens. */
+async function outdate(tx: Tx, booking: BookingWithItems): Promise<{ data: Prisma.BookingUncheckedUpdateInput; metadata: Prisma.InputJsonObject }> {
+  if (booking.status !== 'QUOTED') return { data: {}, metadata: {} }
+  const now = new Date()
+  return { data: { quoteOutdatedAt: now }, metadata: (await endAcceptance(tx, booking, now)) ? { acceptanceEnded: true } : {} }
+}
+
+export interface TaxDetails {
+  clientType: ClientType
+  kraPin?: string
+  taxReference?: string
+}
+
+/**
+ * Records that the client said yes to one version of the quote: themselves online, or to staff by phone or
+ * with an LPO. `revision` is the version they were looking at, so nobody accepts figures they have not seen.
+ * The booking stays QUOTED: staff still approve it, which is what reserves the machines and starts the hold.
+ */
+export function acceptQuote(bookingId: string, input: TaxDetails & { revision: number; via: AcceptanceChannel; staffUserId: string | null; note?: string }) {
+  return prisma.$transaction(async (tx) => {
+    const booking = await lockBooking(tx, bookingId)
+    const current = openQuote(booking)
+    if (current.number !== input.revision || booking.quoteOutdatedAt) throw conflict('This quote has changed since you opened it. Reload the page to see the latest version.', 'QUOTE_CHANGED')
+    if (isAccepted(booking)) throw conflict('This quote is already accepted.', 'ALREADY_ACCEPTED')
+    if (input.clientType === 'KENYAN' && !input.kraPin && !booking.kraPin) {
+      const message = 'Enter the KRA PIN for the invoice, like P051234567X.'
+      throw badRequest(message, 'INVALID', { kraPin: message })
+    }
+    if (input.clientType === 'TAX_EXEMPT' && booking.vatRate !== null) {
+      throw conflict(
+        input.staffUserId ? 'This quote includes VAT. Check the exemption, then send a quote without VAT for the client to accept.' : 'This quote includes VAT. Please call us, so we can check your exemption and send you a quote without it.',
+        'TAX_EXEMPT_VAT',
+      )
+    }
+    await tx.quoteRevision.update({ where: { id: current.id }, data: { acceptedAt: new Date(), acceptedVia: input.via, acceptedById: input.staffUserId, acceptanceNote: input.note } })
+    return record(tx, booking, 'QUOTED', {
+      action: 'QUOTE_ACCEPTED',
+      staffUserId: input.staffUserId,
+      data: { clientType: input.clientType, ...(input.kraPin ? { kraPin: input.kraPin } : {}), taxReference: input.taxReference ?? null },
+      metadata: { revision: current.number, via: input.via, clientType: input.clientType, total: booking.totalQuoteAmount, ...(input.note ? { note: input.note } : {}) },
+    })
+  })
+}
+
+/** The client turns the quote down. QUOTED -> CANCELLED, marked as their decision. */
+export function declineQuote(bookingId: string, reason: string) {
+  return prisma.$transaction(async (tx) => {
+    const booking = await lockBooking(tx, bookingId)
+    const { number } = openQuote(booking)
+    await tx.bookingItem.updateMany({ where: { id: { in: liveItems(booking).map((i) => i.id) } }, data: { itemStatus: 'CANCELLED' } })
+    return record(tx, booking, 'CANCELLED', { action: 'QUOTE_DECLINED', staffUserId: null, data: { closureReason: reason, declinedByClientAt: new Date() }, metadata: { revision: number, reason } })
+  })
+}
+
+/** The newest version, if the booking is still waiting for an answer to it. */
+function openQuote(booking: BookingWithItems): QuoteRevision {
+  const current = currentRevision(booking)
+  if (booking.status === 'QUOTED' && current) return current
+  throw conflict(`This booking is ${label(booking.status)}, so there is no open quote to answer.`, 'INVALID_TRANSITION')
 }
 
 /** Puts another free machine of the same type in place of one that is not reserved yet. A price already quoted is kept. */
@@ -241,11 +322,13 @@ export function swapMachine(bookingId: string, itemId: string, staffUserId: stri
     if (problem) throw conflict(problem.text, problem.code)
     const quoted = item.mobilizationFee !== null
     await tx.bookingItem.update({ where: { id: item.id }, data: { fleetItemId: unit.id, ...(quoted ? {} : { monthlyRateSnapshot: unit.monthlyRateKes }) } })
+    const { data, metadata } = await outdate(tx, booking)
     return record(tx, booking, booking.status, {
       action: 'MACHINE_SWAPPED',
       staffUserId,
       item,
-      metadata: { replacement: unitLabel(unit), ...(quoted ? { keptPrice: item.monthlyRateSnapshot } : {}) },
+      data,
+      metadata: { ...metadata, replacement: unitLabel(unit), ...(quoted ? { keptPrice: item.monthlyRateSnapshot } : {}) },
     })
   })
 }
@@ -269,7 +352,7 @@ export function removeMachine(bookingId: string, itemId: string, staffUserId: st
     const now = new Date()
     await tx.bookingItem.update({ where: { id: item.id }, data: { itemStatus: 'CANCELLED', removedAt: now } })
 
-    const data: Prisma.BookingUncheckedUpdateInput = {}
+    const { data, metadata } = await outdate(tx, booking)
     if (booking.totalQuoteAmount !== null) Object.assign(data, totals(booking, rest))
     let status = booking.status
     if (status === 'APPROVED' && booking.amountPaid && booking.amountPaid >= upfrontDue({ ...booking, items: rest })) {
@@ -286,17 +369,22 @@ export function removeMachine(bookingId: string, itemId: string, staffUserId: st
       staffUserId,
       item,
       data,
-      metadata: { ...(input.reason ? { reason: input.reason } : {}), released, ...(data.totalQuoteAmount ? { total: data.totalQuoteAmount as number } : {}) },
+      metadata: { ...metadata, ...(input.reason ? { reason: input.reason } : {}), released, ...(data.totalQuoteAmount ? { total: data.totalQuoteAmount as number } : {}) },
     })
     return { booking: updated, item, released }
   })
 }
 
-/** QUOTED -> APPROVED, taking every machine off the market together, or none of them. */
+/**
+ * QUOTED -> APPROVED, taking every machine off the market together, or none of them. Only once the client has
+ * accepted the newest quote. The payment hold starts here, so a quote that is still changing never runs one down.
+ */
 export function approve(bookingId: string, staffUserId: string) {
   return prisma.$transaction(async (tx) => {
     const booking = await lockBooking(tx, bookingId)
     assertCan(booking, 'APPROVED', 'Send an official quote before approving.')
+    if (booking.quoteOutdatedAt) throw conflict('The machines have changed since the quote went out. Send the new quote, and approve once the client accepts it.', 'QUOTE_OUTDATED')
+    if (!isAccepted(booking)) throw conflict('The client has not accepted this quote yet. If they told you by phone or sent an LPO, record that first.', 'NOT_ACCEPTED')
     const items = liveItems(booking)
     const units = await lockUnits(tx, items.map((i) => i.fleetItemId))
     const holders = await holdersOf(tx, units.map((u) => u.id), booking.id)

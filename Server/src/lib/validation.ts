@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { addMonths, nairobiDay, parseNairobiDay } from './dates'
 import { rules } from '../settings'
-import { normalizeAnyPhone, normalizeKenyanPhone } from './phone'
+import { normalizeAnyPhone } from './phone'
 
 const text = (label: string, max: number, min = 2) =>
   z.string({ error: `${label} is required.` }).trim().min(min, `${label} is required.`).max(max, `${label} is too long (${max} characters at most).`)
@@ -32,6 +32,7 @@ const monthsField = (missing: string, least: () => number, tooFew: (least: strin
     if (value < least()) ctx.addIssue({ code: 'custom', message: tooFew(months(least())) })
     if (value > rules.maxHireMonths) ctx.addIssue({ code: 'custom', message: tooMany(months(rules.maxHireMonths)) })
   })
+const hireLength = monthsField('Choose a lease duration.', () => rules.minHireMonths, (n) => `The minimum lease is ${n}.`, (n) => `For leases over ${n}, please contact us.`)
 const id = (message: string) => z.string({ error: message }).min(1, message).max(60)
 
 export const quoteRequestSchema = z.object({
@@ -41,7 +42,7 @@ export const quoteRequestSchema = z.object({
       z.object({
         fleetItemId: id('Choose a machine.'),
         startDate,
-        durationMonths: monthsField('Choose a lease duration.', () => rules.minHireMonths, (n) => `The minimum lease is ${n}.`, (n) => `For leases over ${n}, please contact us.`),
+        durationMonths: hireLength,
       }),
       { error: 'Choose at least one machine.' },
     )
@@ -53,12 +54,11 @@ export const quoteRequestSchema = z.object({
     .refine((items) => new Set(items.map((i) => i.fleetItemId)).size === items.length, 'The same machine is listed twice.'),
   clientName: text('Your name', 120),
   companyName: text('Company name', 160),
-  kraPin: z.string({ error: 'KRA PIN is required.' }).transform((v) => v.replace(/\s/g, '').toUpperCase()).refine((v) => KRA_PIN.test(v), 'Enter a valid KRA PIN, like P051234567X.'),
   clientEmail: z.string({ error: 'Email is required.' }).trim().toLowerCase().pipe(z.email('Enter a valid email address.').max(200)),
   clientPhone: z.string({ error: 'Phone number is required.' }).transform((value, ctx) => {
-    const phone = normalizeKenyanPhone(value)
+    const phone = normalizeAnyPhone(value)
     if (phone) return phone
-    ctx.addIssue({ code: 'custom', message: 'Enter a Kenyan mobile number, like 0712 345 678.' })
+    ctx.addIssue({ code: 'custom', message: 'Enter a mobile number like 0712 345 678, or +44 7911 123456 from outside Kenya.' })
     return z.NEVER
   }),
   siteLocation: text('Delivery site', 200, 3),
@@ -87,8 +87,27 @@ export const loginSchema = z.object({
 })
 
 export const sendQuoteSchema = z.object({
-  items: z.array(z.object({ id: id('Reload the booking.'), mobilizationFee: kes('Mobilization fee'), monthlyRate: kes('Monthly rate', 1).optional() })).min(1, 'Reload the booking.'),
+  items: z
+    .array(z.object({ id: id('Reload the booking.'), mobilizationFee: kes('Mobilization fee'), monthlyRate: kes('Monthly rate', 1).optional(), startDate: startDate.optional(), durationMonths: hireLength.optional() }))
+    .min(1, 'Reload the booking.'),
   applyVat: z.boolean().default(false),
+  /** Why this quote is as it is, or why it changed. The client reads it. */
+  note: optionalText(600),
+})
+
+/** What we need for the invoice. Asked when a quote is accepted, not before. Whether a PIN is needed is decided with the booking in hand. */
+const taxDetails = {
+  clientType: z.enum(['KENYAN', 'FOREIGN', 'TAX_EXEMPT'], { error: 'Choose what kind of client you are.' }),
+  kraPin: z.string().transform((v) => v.replace(/\s/g, '').toUpperCase()).refine((v) => v === '' || KRA_PIN.test(v), 'Enter a valid KRA PIN, like P051234567X.').optional().transform((v) => v || undefined),
+  taxReference: optionalText(60),
+  revision: z.number({ error: 'Reload the page.' }).int().min(1),
+}
+export const acceptSchema = z.object(taxDetails)
+export const declineSchema = z.object({ reason: z.string({ error: 'Please tell us why, in a few words.' }).trim().min(3, 'Please tell us why, in a few words.').max(500, 'Keep this under 500 characters.') })
+export const recordAcceptanceSchema = z.object({
+  ...taxDetails,
+  via: z.enum(['PHONE', 'LPO'], { error: 'Choose how the client accepted.' }),
+  note: text('Who accepted, or the LPO number,', 300, 3),
 })
 export const swapSchema = z.object({ fleetItemId: id('Choose a machine.') })
 export const removeSchema = z.object({ reason: optionalText(500) })

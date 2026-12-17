@@ -34,5 +34,14 @@ export const daysBetween = (from: Date, to: Date) => Math.round((parseNairobiDay
 export const formatDate = (date: Date) =>
   date.toLocaleDateString('en-GB', { timeZone: 'Africa/Nairobi', day: 'numeric', month: 'long', year: 'numeric' })
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+/** For SMS, where every character counts: 28 Sep 2027 */
+export const shortDate = (date: Date) => {
+  const [year, month, day] = nairobiDay(date).split('-').map(Number)
+  return `${day} ${MONTHS[month - 1]} ${year}`
+}
+/** 28 Sep 2026 12:30 EAT */
+export const shortDateTime = (date: Date) => `${shortDate(date)} ${new Date(date.getTime() + OFFSET_MS).toISOString().slice(11, 16)} EAT`
+
 export const formatDateTime = (date: Date) =>
   `${formatDate(date)}, ${date.toLocaleTimeString('en-GB', { timeZone: 'Africa/Nairobi', hour: '2-digit', minute: '2-digit' })} EAT`

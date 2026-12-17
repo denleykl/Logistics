@@ -3,13 +3,15 @@ import { Fragment, type ReactNode } from 'react'
 import { Facts, Ledger, LedgerRow } from '@/components/ui/Ledger'
 import Machine from '@/components/ui/Machine'
 import Notice from '@/components/ui/Notice'
+import { EarlierVersions, Figures, WhatChanged } from '@/components/ui/QuoteVersions'
 import StatusPill from '@/components/ui/StatusPill'
 import { capitalise, clientNames, date, dateTime, kes, meter, months, percent } from '@/lib/format'
-import type { Business, FullBooking, LimitedBooking, NextPayment, PaymentInstructions, TrackedBooking, TrackedMachine } from '@/lib/types'
+import type { Business, FullBooking, LimitedBooking, NextPayment, PaymentInstructions, PublicRevision, TrackedBooking, TrackedMachine } from '@/lib/types'
 import BookingDocument, { documentName } from './BookingDocument'
 import BookingProgress from './BookingProgress'
 import { breakdownText } from './breakdownText'
 import PrintButton from './PrintButton'
+import QuoteDecision from './QuoteDecision'
 import TermsDocument from './TermsDocument'
 import TrackForm from './TrackForm'
 
@@ -20,9 +22,12 @@ function nextStep(b: FullBooking): ReactNode {
   const payment = next && <> {next.late ? <>A payment of <strong>{kes(next.amountKes)}</strong> was due on {date(next.dueDate)}. If you have already paid, thank you, and please send us the receipt code.</> : <>Your next payment is <strong>{kes(next.amountKes)}</strong> by {date(next.dueDate)}.</>}</>
   switch (b.status) {
     case 'PENDING_REVIEW':
-      return `We are working out delivery to your site. Your quote will arrive by email and SMS, and there is nothing to pay yet. We reserve ${machine} once you are happy with the price.`
+      return `We are working out delivery to your site. Your quote will arrive by ${b.smsUpdates ? 'email and SMS' : 'email'}, and there is nothing to pay yet. We reserve ${machine} once you are happy with the price.`
     case 'QUOTED':
-      return `Your quote is ready. Take your time with it. When you are ready, reply to our email with your LPO or call us, and we will reserve ${machine} for you.`
+      if (b.quoteOutdated) return <>We are updating your quote, because {one ? 'the machine on it' : 'a machine on it'} has changed. We will write to you as soon as the new version is here. There is nothing to accept or pay until then.</>
+      if (b.accepted) return <><strong>Thank you for accepting our quote.</strong> We are checking {machine} one last time. Once {one ? 'it is' : 'they are'} reserved for you, we will send you the payment details. There is nothing to pay yet.</>
+      if (b.revisions.some((r) => r.accepted)) return <>Your quote has changed since you accepted it, so we need your answer again. Please look at the new version below.</>
+      return `Your quote is ready. Take your time with it. When you are happy with the price, accept it below, send us your LPO or call us, and we will reserve ${machine} for you.`
     case 'APPROVED':
       return (
         <>
@@ -45,7 +50,7 @@ function nextStep(b: FullBooking): ReactNode {
     case 'REJECTED':
       return <>We are sorry that we could not offer this lease. {b.closureReason}</>
     case 'CANCELLED':
-      return <>This booking was cancelled. {b.closureReason}</>
+      return b.declinedByClient ? <>You declined this quote. Thank you for telling us why: “{b.closureReason}” If things change, we would be glad to quote again.</> : <>This booking was cancelled. {b.closureReason}</>
   }
 }
 
@@ -138,16 +143,32 @@ function Limited({ booking }: { booking: LimitedBooking }) {
   )
 }
 
-function Full({ booking: b }: { booking: FullBooking }) {
+const answered = ({ accepted }: PublicRevision) => accepted && `${accepted.online ? 'You accepted it here' : 'You accepted it by phone or LPO'} on ${dateTime(accepted.at)}.${accepted.endedAt ? ' That no longer counts, because the quote has changed since.' : ''}`
+
+function Full({ booking: b, business, trackingKey }: { booking: FullBooking; business: Business; trackingKey: string }) {
   const client = clientNames(b)
   const closed = b.status === 'REJECTED' || b.status === 'CANCELLED'
   const several = b.machines.length > 1
   const balance = (b.quote?.total ?? 0) - b.amountPaid
+  const version = b.revisions.at(-1)
+  const earlier = b.revisions.slice(0, -1)
   return (
     <div className="space-y-6">
       <div className="bg-white p-5 sm:p-7">
         <BookingProgress status={b.status} />
         <Notice tone={b.status === 'OVERDUE' ? 'error' : b.status === 'APPROVED' ? 'warning' : b.status === 'ACTIVE' || b.status === 'PAID' ? 'success' : 'info'} className={closed ? '' : 'mt-6'}>{nextStep(b)}</Notice>
+        {b.status === 'QUOTED' && version && (
+          <>
+            {(version.note || version.changes.length > 0) && (
+              <section aria-labelledby="what-changed" className="mt-6">
+                <h2 id="what-changed" className="title text-xl">{version.number === 1 ? 'A note from our team' : `What changed in version ${version.number}`}</h2>
+                <WhatChanged note={version.note} changes={version.changes} className="mt-2 max-w-[70ch]" />
+              </section>
+            )}
+            {/* Starts afresh with each version and each answer. */}
+            <QuoteDecision key={`${version.number}-${b.accepted}-${b.quoteOutdated}`} referenceCode={b.referenceCode} trackingKey={trackingKey} revision={version.number} total={version.snapshot.total} withVat={version.snapshot.vatRate !== null} hasKraPin={b.hasKraPin} accepted={b.accepted} canAccept={!b.quoteOutdated} business={business} />
+          </>
+        )}
       </div>
 
       <div className="grid items-start gap-6 lg:grid-cols-2">
@@ -160,9 +181,11 @@ function Full({ booking: b }: { booking: FullBooking }) {
         <section className="bg-white p-5 sm:p-7">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="title text-xl">{b.quote ? 'Your quote' : 'Estimate'}</h2>
-            {b.quote && <PrintButton fileName={`${b.referenceCode} ${documentName(b)}`} />}
+            {b.quote && !b.quoteOutdated && <PrintButton fileName={`${b.referenceCode} ${documentName(b)}`} />}
           </div>
-          <Ledger className="mt-2">
+          {version && <p className="mt-1 text-[0.9375rem] text-muted">Version {version.number}, sent {dateTime(version.sentAt)}.{version.accepted && !version.accepted.endedAt && <span className="text-emerald"> {answered(version)}</span>}{b.quoteOutdated ? ' We are replacing this one.' : b.quote && b.quote.total !== version.snapshot.total && ' The total below includes what has changed on your booking since.'}</p>}
+          {/* The machines have moved on, so show the old version as it was sent rather than a mix of both. */}
+          {b.quoteOutdated && version ? <div className="mt-2"><Figures snapshot={version.snapshot} /></div> : <Ledger className="mt-2">
             {b.machines.map((m) => (
               <Fragment key={m.id}>
                 <LedgerRow label={<>{several && <span className="block font-semibold text-ink">{m.name}</span>}{months(m.durationMonths)} × {kes(m.monthlyRate)}</>} value={kes(m.monthlyRate * m.durationMonths)} />
@@ -174,7 +197,7 @@ function Full({ booking: b }: { booking: FullBooking }) {
             {b.quote && b.quote.credits > 0 && <LedgerRow label="Credit for days lost to breakdowns" value={`−\u00a0${kes(b.quote.credits)}`} />}
             {b.quote && <LedgerRow label={b.quote.vatRate === null ? 'VAT' : `VAT (${percent(b.quote.vatRate)})`} value={b.quote.vatAmount === null ? 'Not applied' : kes(b.quote.vatAmount)} />}
             {b.quote && <LedgerRow strong label="Total" value={kes(b.quote.total)} />}
-          </Ledger>
+          </Ledger>}
           {!closed && b.status !== 'COMPLETED' && b.delivery.note && <p className="mt-2 text-sm text-muted">{b.delivery.note}</p>}
           {b.payments.length > 0 && b.quote && (
             <>
@@ -185,10 +208,19 @@ function Full({ booking: b }: { booking: FullBooking }) {
               </Ledger>
             </>
           )}
+          {version && b.status !== 'QUOTED' && version.number > 1 && (version.note || version.changes.length > 0) && (
+            <details className="mt-6"><summary className="font-bold">What changed in version {version.number}</summary><WhatChanged note={version.note} changes={version.changes} className="mt-2 text-[0.9375rem]" /></details>
+          )}
+          {earlier.length > 0 && (
+            <>
+              <h3 className="mt-6 mb-2 font-bold">Earlier versions</h3>
+              <EarlierVersions versions={earlier} about={answered} />
+            </>
+          )}
         </section>
       </div>
 
-      {b.paymentInstructions && b.quote && balance > 0 && <HowToPay pay={b.paymentInstructions} delivery={b.delivery.term} due={b.nextPayment ? 0 : Math.max(0, b.quote.upfrontDue - b.amountPaid)} next={b.nextPayment} reserved={b.status !== 'QUOTED'} several={several} />}
+      {b.paymentInstructions && b.quote && !b.quoteOutdated && balance > 0 && <HowToPay pay={b.paymentInstructions} delivery={b.delivery.term} due={b.nextPayment ? 0 : Math.max(0, b.quote.upfrontDue - b.amountPaid)} next={b.nextPayment} reserved={b.status !== 'QUOTED'} several={several} />}
 
       <details className="group bg-white p-5 sm:p-7" open={b.status === 'QUOTED'}>
         <summary className="title text-xl">Dry-Lease Agreement</summary>
@@ -203,7 +235,7 @@ function Full({ booking: b }: { booking: FullBooking }) {
   )
 }
 
-export default function BookingView({ booking, business }: { booking: TrackedBooking; business: Business }) {
+export default function BookingView({ booking, business, trackingKey }: { booking: TrackedBooking; business: Business; trackingKey: string }) {
   return (
     <>
       <div className="print:hidden">
@@ -211,7 +243,7 @@ export default function BookingView({ booking, business }: { booking: TrackedBoo
           <h1 className="display tabular text-3xl sm:text-5xl">{booking.referenceCode}</h1>
           <StatusPill status={booking.status} />
         </div>
-        {booking.access === 'full' ? <Full booking={booking} /> : <Limited booking={booking} />}
+        {booking.access === 'full' ? <Full booking={booking} business={business} trackingKey={trackingKey} /> : <Limited booking={booking} />}
         <p className="mt-10"><Link href="/fleet" className="link font-semibold">See the rest of the fleet</Link></p>
       </div>
       {booking.access === 'full' && <BookingDocument booking={booking} business={business} />}

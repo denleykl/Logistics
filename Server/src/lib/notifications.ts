@@ -3,13 +3,16 @@ import { config } from '../config'
 import { brand, business, DEMO_NOTE, rules } from '../settings'
 import { nextPayment, owedBy } from './billing'
 import { openBreakdown, unitLabel, type BookingWithItems, type ItemWithUnit, type PaymentOutcome } from './booking-state-machine'
-import { formatDate, formatDateTime } from './dates'
+import { formatDate, formatDateTime, shortDate, shortDateTime } from './dates'
 import { capitalise, deliveryOf, quotedLabel } from './delivery'
 import { sendEmail, type DeliveryResult } from './email'
+import { isKenyan } from './phone'
 import { paymentInstructions } from './payment-instructions'
 import { formatKes, liveItems, percent, upfrontDue } from './pricing'
 import { prisma } from './prisma'
+import { currentRevision } from './quote-revisions'
 import { sendSms } from './sms'
+import { cut, fit, plain } from './sms-text'
 import { trackingUrl } from './tracking'
 
 export type ClientEvent =
@@ -23,7 +26,9 @@ export type ClientEvent =
   | 'BREAKDOWN_REPORTED'
   | 'BREAKDOWN_RESOLVED'
   | 'UNIT_REPLACED'
-export type StaffEvent = 'NEW_REQUEST' | 'LEASE_OVERDUE' | 'PAYMENT_LATE'
+  | 'QUOTE_ACCEPTED'
+  | 'QUOTE_DECLINED' // by the client
+export type StaffEvent = 'QUOTE_ACCEPTED' | 'QUOTE_DECLINED' | 'NEW_REQUEST' | 'LEASE_OVERDUE' | 'PAYMENT_LATE'
 
 export interface Details {
   receipt?: { reference: string; amountKes: number; outcome: PaymentOutcome }
@@ -47,8 +52,8 @@ interface Message {
   /** Payment details, in their own table after the closing text. */
   payment?: [label: string, value: string][]
   action?: { label: string; url: string }
-  /** Plain GSM characters only: a single dash or curly quote doubles the SMS cost. */
-  sms: string
+  /** One segment of plain characters (see sms-text.ts). Whatever does not fit is in the email. Left out when the email is enough. */
+  sms?: string
 }
 
 type Row = [label: string, value: string]
@@ -63,6 +68,9 @@ const contactLine = () => {
 const named = (items: ItemWithUnit[]) => (items.length === 1 ? unitLabel(items[0].fleetItem) : `${items.length} machines`)
 /** The same without the plate, for SMS. */
 const brief = (items: ItemWithUnit[]) => (items.length === 1 ? items[0].fleetItem.name : `${items.length} machines`)
+const smsDay = (date: Date | null | undefined) => (date ? shortDate(date) : 'a date to be agreed')
+/** " 0712 345 678", at the end of a text that asks the client to call. */
+const smsPhone = () => (business.phone ? ` ${business.phone}` : '')
 const earliestEnd = (items: ItemWithUnit[]) => items.map((i) => i.endDate).filter((d) => d !== null).sort((a, b) => a.getTime() - b.getTime())[0]
 const day = (date: Date | null | undefined) => (date ? formatDate(date) : 'a date to be confirmed')
 const days = (n: number) => `${n} ${n === 1 ? 'day' : 'days'}`
@@ -72,14 +80,14 @@ function outcome(b: BookingWithItems, item: ItemWithUnit, log: BreakdownLog): { 
   const lost: Row = ['Days lost', String(log.downtimeDays ?? 0)]
   const total = formatKes(b.totalQuoteAmount ?? 0)
   if (log.daysAdded) {
-    return { rows: [lost, ['New end date', day(item.endDate)]], email: `You do not lose the time. We have added ${days(log.daysAdded)} to the end of your lease, free of charge.`, sms: `${days(log.daysAdded)} added free. Lease now ends ${day(item.endDate)}.` }
+    return { rows: [lost, ['New end date', day(item.endDate)]], email: `You do not lose the time. We have added ${days(log.daysAdded)} to the end of your lease, free of charge.`, sms: `${days(log.daysAdded)} added free. Lease now ends ${smsDay(item.endDate)}.` }
   }
   if (log.creditKes) {
     const credit = `${formatKes(log.creditKes)}${b.vatEnabled ? ' (before VAT)' : ''}`
     return { rows: [lost, ['Credit', credit], ['New total', total]], email: 'You do not pay for the time you lost. We have taken it off your bill.', sms: `${formatKes(log.creditKes)} credited for ${days(log.downtimeDays ?? 0)} lost. New total ${total}.` }
   }
   const transport: Row[] = log.transportKes ? [['Transport for the replacement', formatKes(log.transportKes)], ['New total', total]] : []
-  return { rows: transport, email: `Your lease dates stay the same${transport.length ? ', and the transport is added to your bill' : ''}.`, sms: `Your lease still ends ${day(item.endDate)}.` }
+  return { rows: transport, email: `Your lease dates stay the same${transport.length ? ', and the transport is added to your bill' : ''}.`, sms: `Your lease still ends ${smsDay(item.endDate)}.` }
 }
 
 function paymentRows(b: BookingWithItems): Row[] {
@@ -102,7 +110,7 @@ function paymentSms(b: BookingWithItems) {
   const { paybill, bankAccountNumber, bankName } = business.payments
   if (business.demo) return 'Demo only, please do not pay.'
   if (paybill) return `Paybill ${paybill}, Acc ${b.referenceCode}.`
-  if (bankAccountNumber) return `${bankName || 'Bank'} ${bankAccountNumber}, ref ${b.referenceCode}.`
+  if (bankAccountNumber) return `${cut(bankName || 'Bank', 16)} ${bankAccountNumber}, ref ${b.referenceCode}.`
   return 'We will send payment details.'
 }
 
@@ -138,13 +146,22 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
         ],
         outro: [`The ${machine} ${is} not reserved yet. Once you are happy with the quote, tell us and we will reserve ${it} for you.`, contactLine()],
         action: { label: 'Track your request', url },
-        sms: `${business.name}: thank you. We have your request ${ref} for ${one ? 'the ' : ''}${brief(items)}. Your quote comes next, nothing to pay yet. Follow it here: ${url}`,
+        sms: plain(`${business.name}: request ${ref} received. Your quote comes next, nothing to pay yet. ${url}`),
       }
-    case 'QUOTED':
+    case 'QUOTED': {
+      const version = currentRevision(b)!
+      const changes = version.changes as string[]
+      const newVersion = version.number > 1
+      const acceptedBefore = b.revisions.some((r) => r.acceptedAt)
       return {
-        subject: `${ref}: your quote is ready, ${formatKes(b.totalQuoteAmount ?? 0)}`,
-        heading: 'Your quote is ready',
-        intro: [hello, `Here is the full price for ${yours}, delivered to ${b.siteLocation}. Take your time, and call us if anything is unclear.`],
+        subject: newVersion ? `${ref}: your quote has changed, now ${formatKes(b.totalQuoteAmount ?? 0)}` : `${ref}: your quote is ready, ${formatKes(b.totalQuoteAmount ?? 0)}`,
+        heading: newVersion ? `Your quote has changed (version ${version.number})` : 'Your quote is ready',
+        intro: [
+          hello,
+          newVersion ? `This replaces the quote we sent you before for ${yours}.${acceptedBefore ? ' You accepted an earlier version. That no longer counts, so please look at this one and accept it if you are happy.' : ''}` : `Here is the full price for ${yours}, delivered to ${b.siteLocation}. Take your time, and call us if anything is unclear.`,
+          ...(version.note ? [`From our team: ${version.note}`] : []),
+          ...(newVersion ? [changes.length ? `What changed: ${changes.join(' ')}` : 'The figures are the same as before.'] : []),
+        ],
         rows: [
           ...items.flatMap((i): Row[] => [
             [`${one ? '' : `${unitLabel(i.fleetItem)}: `}${months(i.durationMonths)} × ${formatKes(i.monthlyRateSnapshot)}`, formatKes(i.durationMonths * i.monthlyRateSnapshot)],
@@ -154,14 +171,15 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
         ],
         total: ['Total', formatKes(b.totalQuoteAmount ?? 0)],
         outro: [
-          `When you are ready, reply with your LPO or call us and we will reserve the ${machine}. The first month plus ${delivery.term}${one ? '' : ' for all of them'} (${formatKes(due)}) is then due before we deliver.`,
+          `When you are ready, accept the quote on your booking page, send us your LPO or call us. We then reserve the ${machine} for you. The first month plus ${delivery.term}${one ? '' : ' for all of them'} (${formatKes(due)}) is then due before we deliver.`,
           ...(delivery.note ? [delivery.note] : []),
           paymentRows(b).length ? `To keep your money safe, please pay only after we confirm that the ${machine} ${is} reserved for you, and only to these details:` : noPaymentDetails,
         ],
         payment: paymentRows(b),
-        action: { label: 'See your quote', url },
-        sms: `${business.name}: your quote ${ref} is ready: ${formatKes(b.totalQuoteAmount ?? 0)} for ${one ? months(items[0].durationMonths) : brief(items)}, ${delivery.term} included. See it here: ${url}`,
+        action: { label: 'See your quote and answer it', url },
+        sms: plain(`${business.name}: your quote ${ref} ${newVersion ? 'has changed' : 'is ready'}, ${formatKes(b.totalQuoteAmount ?? 0)}. See it and reply: ${url}`),
       }
+    }
     case 'APPROVED': {
       const deadline = b.holdExpiresAt ? formatDateTime(b.holdExpiresAt) : null
       const rows = paymentRows(b)
@@ -177,7 +195,7 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
         outro: rows.length ? (business.payments.paybill ? [paymentInstructions(ref).mpesa!.limitNote] : []) : [noPaymentDetails],
         payment: rows,
         action: view,
-        sms: `${business.name}: ${brief(items)} reserved under ${ref}. Pay ${formatKes(due)}${deadline ? ` by ${deadline}` : ''}. ${paymentSms(b)}`,
+        sms: fit((m) => `${business.name}: ${m} reserved, ${ref}. Pay ${formatKes(due)}${b.holdExpiresAt ? ` by ${shortDateTime(b.holdExpiresAt)}` : ''}. ${paymentSms(b)}`, brief(items)),
       }
     }
     case 'PAYMENT_RECEIVED': {
@@ -196,7 +214,7 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
         ],
         total: [remainingLabel, formatKes(remaining)],
         action: view,
-        sms: `${business.name}: received ${formatKes(receipt?.amountKes ?? 0)} (${receipt?.reference}) for ${ref}. ${remainingLabel}: ${formatKes(remaining)}.`,
+        sms: plain(`${business.name}: received ${formatKes(receipt?.amountKes ?? 0)} (${receipt?.reference}) for ${ref}. ${remainingLabel}: ${formatKes(remaining)}.`),
       }
     }
     case 'PAID':
@@ -215,7 +233,7 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
         total: ['Total received', formatKes(paid)],
         outro: [`On delivery day, please have your licensed operator there, and someone who can check ${one ? 'the machine' : 'each machine'} with us and sign for it.`],
         action: view,
-        sms: `${business.name}: payment complete for ${ref}, ${formatKes(paid)} received. Receipt ${b.paymentReference}. We will call to schedule delivery.`,
+        sms: plain(`${business.name}: payment complete for ${ref}, ${formatKes(paid)} received. Receipt ${b.paymentReference}. We will call to schedule delivery.`),
       }
     case 'ACTIVE': {
       const [i] = items
@@ -234,7 +252,7 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
           `If anything does not look or sound right, stop the machine and tell us straight away. ${contactLine()}`,
         ],
         action: view,
-        sms: `${business.name}: lease ${ref}, ${i.fleetItem.name} has started and ends ${day(i.endDate)}. Grease and check fluids daily. Call us before the ${rules.serviceIntervalHours}-hour service is due.`,
+        sms: fit((m) => `${business.name}: ${m} is on hire, ${ref}, to ${smsDay(i.endDate)}. Grease and check fluids daily. Call us before the ${rules.serviceIntervalHours}-hour service.`, i.fleetItem.name),
       }
     }
     case 'EXPIRY_REMINDER': {
@@ -250,7 +268,7 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
           contactLine(),
         ],
         action: view,
-        sms: `${business.name}: lease ${ref} (${brief(items)}) ends ${ends}. Contact us to renew, or ${b.deliveryBasis === 'ONE_WAY' ? 'for a collection quote' : 'to arrange collection'}.${business.phone ? ` ${business.phone}` : ''}`,
+        sms: fit((m) => `${business.name}: lease ${ref} (${m}) ends ${smsDay(earliestEnd(items))}. Call us to renew, or ${b.deliveryBasis === 'ONE_WAY' ? 'for a collection quote' : 'to arrange collection'}.${smsPhone()}`, brief(items)),
       }
     }
     case 'PAYMENT_REMINDER': {
@@ -266,7 +284,7 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
         outro: [rows.length ? 'To keep your money safe, please pay only to these details:' : noPaymentDetails, ...(one ? [] : [contactLine()])],
         payment: rows,
         action: view,
-        sms: `${business.name}: lease ${ref} (${brief(items)}), ${amount} is due by ${day(due[0])} for the next month. ${paymentSms(b)} Already paid? Please ignore this.`,
+        sms: fit((m) => `${business.name}: ${amount} is due by ${smsDay(due[0])} for ${ref} (${m}). ${paymentSms(b)} Ignore if paid.`, brief(items)),
       }
     }
     case 'LEASE_EXTENDED': {
@@ -281,7 +299,7 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
         total: ['New total', formatKes(b.totalQuoteAmount ?? 0)],
         outro: [contactLine()],
         action: view,
-        sms: `${business.name}: lease ${ref} (${i.fleetItem.name}) is extended by ${added}. It now ends ${day(i.endDate)}. New total ${formatKes(b.totalQuoteAmount ?? 0)}.`,
+        sms: fit((m) => `${business.name}: lease ${ref} (${m}) is extended by ${added} to ${smsDay(i.endDate)}. New total ${formatKes(b.totalQuoteAmount ?? 0)}.`, i.fleetItem.name),
       }
     }
     case 'BREAKDOWN_REPORTED':
@@ -292,7 +310,7 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
           intro: [hello, `The ${named(items)} at ${b.siteLocation} is stopped for its service. This keeps it safe and working well for you, and there is nothing to pay.`],
           outro: ['We will tell you as soon as it is ready to work again.', contactLine()],
           action: view,
-          sms: `${business.name}: the ${items[0].fleetItem.name} on ${ref} is stopped for its service. Nothing to pay. We will tell you when it is ready.`,
+          sms: fit((m) => `${business.name}: the ${m} on ${ref} is stopped for its service. Nothing to pay. We will tell you when it is ready.`, items[0].fleetItem.name),
         }
       }
       return {
@@ -301,7 +319,7 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
         intro: [hello, `We have logged a problem with the ${named(items)} at ${b.siteLocation}, and our team is working on it. Please keep the machine switched off until we tell you it is safe to use.`],
         outro: ['We will write to you as soon as it is sorted out, and tell you what it means for your lease.', contactLine()],
         action: view,
-        sms: `${business.name}: we have logged the problem with the ${items[0].fleetItem.name} on ${ref} and are working on it. Please keep it off until we confirm it is safe.${business.phone ? ` ${business.phone}` : ''}`,
+        sms: fit((m) => `${business.name}: we are working on the ${m}, ${ref}. Please keep it switched off until we say it is safe.${smsPhone()}`, items[0].fleetItem.name),
       }
     case 'BREAKDOWN_RESOLVED': {
       const result = outcome(b, items[0], breakdown!)
@@ -313,7 +331,7 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
         rows: result.rows,
         outro: [`Thank you for your patience. ${contactLine()}`],
         action: view,
-        sms: `${business.name}: the ${items[0].fleetItem.name} on ${ref} is ${done} and ready to work. ${result.sms}`,
+        sms: fit((m) => `${business.name}: the ${m} on ${ref} is ${done}, ready to work. ${result.sms}`, items[0].fleetItem.name),
       }
     }
     case 'UNIT_REPLACED': {
@@ -327,7 +345,7 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
         rows: [['Starting meter', meter(i, i.startMeterReading)], ...result.rows],
         outro: [contactLine()],
         action: view,
-        sms: `${business.name}: ${unitLabel(i.fleetItem)} has replaced ${before.registrationOrAssetCode} on ${ref}, same rate. ${result.sms}`,
+        sms: fit((m) => `${business.name}: ${m} (${i.fleetItem.registrationOrAssetCode}) replaces ${before.registrationOrAssetCode} on ${ref}. ${result.sms}`, i.fleetItem.name),
       }
     }
     case 'MACHINE_RETURNED': {
@@ -342,7 +360,7 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
           ['Closing meter', meter(items[0], items[0].endMeterReading)],
         ],
         action: view,
-        sms: `${business.name}: ${items[0].fleetItem.name} is off hire from lease ${ref}. ${rest}.`,
+        sms: fit((m) => `${business.name}: ${m} is off hire from lease ${ref}. ${rest}.`, items[0].fleetItem.name),
       }
     }
     case 'MACHINE_REMOVED': {
@@ -358,7 +376,7 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
         total: ['New total', formatKes(total)],
         outro: [...(paid > total ? [`You have paid ${formatKes(paid - total)} more than the new total. Our finance team will contact you about it.`] : []), contactLine()],
         action: view,
-        sms: `${business.name}: ${items[0].fleetItem.name} is no longer on booking ${ref}. New total: ${formatKes(total)}. See it here: ${url}`,
+        sms: fit((m) => `${business.name}: ${m} is off booking ${ref}. Total ${formatKes(total)}. ${url}`, items[0].fleetItem.name),
       }
     }
     case 'COMPLETED':
@@ -373,7 +391,27 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
             ]
           : items.map((i): Row => [unitLabel(i.fleetItem), `${meter(i, i.startMeterReading)} to ${meter(i, i.endMeterReading)}`]),
         action: view,
-        sms: `${business.name}: lease ${ref} is complete and ${brief(items)} ${is} off hire. Thank you for leasing with us.`,
+        sms: fit((m) => `${business.name}: lease ${ref} is complete and ${m} ${is} off hire. Thank you for leasing with us.`, brief(items)),
+      }
+    case 'QUOTE_ACCEPTED': {
+      const online = currentRevision(b)!.acceptedVia === 'ONLINE'
+      return {
+        subject: `${ref}: thank you, your quote is accepted`,
+        heading: 'You accepted the quote',
+        intro: [hello, `Thank you. ${online ? 'You accepted' : 'You told us that you accept'} version ${currentRevision(b)!.number} of the quote for ${yours}. We will now check that ${one ? 'the machine is' : 'the machines are'} free and reserve ${it} for you.`],
+        total: ['Total', formatKes(b.totalQuoteAmount ?? 0)],
+        outro: ['There is nothing to pay yet. We will write to you as soon as it is reserved, with how to pay and by when.', contactLine()],
+        action: view,
+      }
+    }
+    case 'QUOTE_DECLINED':
+      return {
+        subject: `${ref}: you declined the quote`,
+        heading: 'You declined the quote',
+        intro: [hello, `We have closed ${ref} as you asked, and there is nothing to pay. Thank you for considering us.`],
+        rows: [['Your reason', b.closureReason ?? '']],
+        outro: ['If something changes, we are glad to quote again.', contactLine()],
+        action: { label: 'See available machines', url: `${config.publicSiteUrl}/fleet` },
       }
     case 'REJECTED':
       return {
@@ -383,7 +421,7 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
         rows: [['Reason', b.closureReason ?? '']],
         outro: ['Another machine or different dates may well work. We are glad to help you find one.', contactLine()],
         action: { label: 'See available machines', url: `${config.publicSiteUrl}/fleet` },
-        sms: `${business.name}: we cannot go ahead with request ${ref}. Reason: ${b.closureReason ?? 'see email'}`,
+        sms: plain(`${business.name}: sorry, we cannot go ahead with request ${ref}. The reason is in our email. Questions? Call us.${smsPhone()}`),
       }
     case 'CANCELLED':
       return {
@@ -393,12 +431,12 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
         rows: [['Reason', b.closureReason ?? '']],
         outro: [...(paid > 0 ? [`We have ${formatKes(paid)} from you on this booking. Our finance team will contact you about it.`] : []), contactLine()],
         action: { label: 'See available machines', url: `${config.publicSiteUrl}/fleet` },
-        sms: `${business.name}: booking ${ref} is cancelled. Reason: ${b.closureReason ?? 'see email'}`,
+        sms: plain(`${business.name}: booking ${ref} is cancelled. The reason is in our email. Questions? Call us.${smsPhone()}`),
       }
   }
 }
 
-function staffMessage(event: StaffEvent, b: BookingWithItems, items: ItemWithUnit[]): Message {
+export function staffMessage(event: StaffEvent, b: BookingWithItems, items: ItemWithUnit[]): Message {
   const url = `${config.publicSiteUrl}/staff?booking=${b.id}`
   const people: Row[] = [
     ['Client', `${b.clientName}, ${b.companyName}`],
@@ -406,15 +444,26 @@ function staffMessage(event: StaffEvent, b: BookingWithItems, items: ItemWithUni
     ['Email', b.clientEmail],
     ['Site', b.siteLocation],
   ]
+  if (event === 'QUOTE_ACCEPTED' || event === 'QUOTE_DECLINED') {
+    const accepted = event === 'QUOTE_ACCEPTED'
+    return {
+      subject: `${b.referenceCode}: quote ${accepted ? 'accepted' : 'declined'} by ${b.companyName}`,
+      heading: accepted ? 'A quote was accepted' : 'A quote was declined',
+      intro: [accepted ? `${b.companyName} accepted version ${currentRevision(b)!.number}. Approve the booking to reserve the machines and ask for payment.` : `${b.companyName} declined the quote. The booking is closed.`],
+      rows: [...(accepted ? [] : [['Their reason', b.closureReason ?? ''] as Row]), ...people],
+      total: ['Total', formatKes(b.totalQuoteAmount ?? 0)],
+      action: { label: 'Open in the dashboard', url },
+    }
+  }
   if (event === 'NEW_REQUEST') {
     const what = items.length === 1 ? `${items[0].fleetItem.name}, ${months(items[0].durationMonths)}` : `${items.length} machines`
     return {
       subject: `New request ${b.referenceCode}: ${what}`,
       heading: 'New quote request',
       intro: [`${b.referenceCode} is waiting for review.`],
-      rows: [...people, ['KRA PIN', b.kraPin ?? 'Not recorded'], ...items.map((i): Row => [unitLabel(i.fleetItem), `${months(i.durationMonths)} from ${day(i.startDate)}`])],
+      rows: [...people, ...items.map((i): Row => [unitLabel(i.fleetItem), `${months(i.durationMonths)} from ${day(i.startDate)}`])],
       action: { label: 'Open in the dashboard', url },
-      sms: `New request ${b.referenceCode}: ${what}, ${b.companyName}, ${b.siteLocation}.`,
+      sms: fit((m) => `New request ${b.referenceCode}: ${m}${items.length === 1 ? `, ${months(items[0].durationMonths)}` : ''}. ${cut(b.companyName, 24)}, ${cut(b.siteLocation, 24)}.`, brief(items)),
     }
   }
   if (event === 'PAYMENT_LATE') {
@@ -426,7 +475,7 @@ function staffMessage(event: StaffEvent, b: BookingWithItems, items: ItemWithUni
       rows: [...items.map((i): Row => [unitLabel(i.fleetItem), `Paid through ${day(i.paidThroughDate)}`]), ...people],
       total: ['Owed now', owed],
       action: { label: 'Open in the dashboard', url },
-      sms: `PAYMENT LATE ${b.referenceCode}: ${owed} owed, ${brief(items)}. Client ${b.clientName} ${b.clientPhone ?? ''}`,
+      sms: fit((m) => `PAYMENT LATE ${b.referenceCode}: ${owed} owed, ${m}. ${cut(b.clientName, 24)} ${b.clientPhone ?? ''}`, brief(items)),
     }
   }
   return {
@@ -435,7 +484,7 @@ function staffMessage(event: StaffEvent, b: BookingWithItems, items: ItemWithUni
     intro: [`${named(items)} on ${b.referenceCode} ${items.length === 1 ? 'has' : 'have'} passed the end date and ${items.length === 1 ? 'has' : 'have'} not been returned.`],
     rows: [...items.map((i): Row => [unitLabel(i.fleetItem), `Ended ${day(i.endDate)}`]), ...people],
     action: { label: 'Open in the dashboard', url },
-    sms: `OVERDUE ${b.referenceCode}: ${brief(items)} at ${b.siteLocation}. Client ${b.clientName} ${b.clientPhone ?? ''}`,
+    sms: fit((m) => `OVERDUE ${b.referenceCode}: ${m} at ${cut(b.siteLocation, 30)}. ${cut(b.clientName, 24)} ${b.clientPhone ?? ''}`, brief(items)),
   }
 }
 
@@ -494,7 +543,7 @@ export const renderText = (m: Message) =>
 async function deliver(event: string, about: { bookingId: string; label: string } | { inquiryId: string; label: string }, message: Message, email: string | null | undefined, phone: string | null | undefined) {
   const attempts = await Promise.all([
     email ? sendEmail({ to: email, subject: message.subject, html: renderHtml(message), text: renderText(message) }).then((result) => ({ channel: 'email', to: email, result })) : null,
-    phone ? sendSms(phone, message.sms).then((result) => ({ channel: 'sms', to: phone, result })) : null,
+    phone && message.sms ? sendSms(phone, message.sms).then((result) => ({ channel: 'sms', to: phone, result })) : null,
   ])
   const made = attempts.filter((a): a is { channel: string; to: string; result: DeliveryResult } => a !== null)
   for (const { channel, result } of made) {
@@ -510,16 +559,19 @@ async function deliver(event: string, about: { bookingId: string; label: string 
   return made.some((a) => a.result.status !== 'FAILED')
 }
 
+/** Clients abroad are told everything by email. (A number that is neither stays in, so that staff see the SMS fail.) */
+const smsNumber = (phone: string | null) => (phone && phone.startsWith('+') && !isKenyan(phone) ? null : phone)
+
 /** Sends email and SMS to the client. Resolves true if at least one was accepted. */
 export const notifyClient = (event: ClientEvent, b: BookingWithItems, details?: Details) =>
-  deliver(event, { bookingId: b.id, label: b.referenceCode }, clientMessage(event, b, details), b.clientEmail, b.clientPhone)
+  deliver(event, { bookingId: b.id, label: b.referenceCode }, clientMessage(event, b, details), b.clientEmail, smsNumber(b.clientPhone))
 
 /** Alerts staff. With no staff contact configured it logs once and counts as handled, so the worker does not loop. */
 async function alertStaff(event: string, about: Parameters<typeof deliver>[1], message: Message, urgent: boolean) {
   const { staffInbox } = config.email
   const { staffPhone } = config.sms
   if (!staffInbox && !staffPhone) {
-    console.warn(`[notify] no STAFF_NOTIFICATION_EMAIL or STAFF_NOTIFICATION_PHONE set. ${message.sms}`)
+    console.warn(`[notify] no STAFF_NOTIFICATION_EMAIL or STAFF_NOTIFICATION_PHONE set. ${message.sms ?? message.subject}`)
     return true
   }
   // SMS only for what cannot wait.
@@ -529,16 +581,16 @@ async function alertStaff(event: string, about: Parameters<typeof deliver>[1], m
 export const notifyStaff = (event: StaffEvent, b: BookingWithItems, items = liveItems(b)) =>
   alertStaff(event, { bookingId: b.id, label: b.referenceCode }, staffMessage(event, b, items), event === 'LEASE_OVERDUE')
 
+export const inquiryMessage = (inquiry: Pick<Inquiry, 'name' | 'phone' | 'message'>): Message => ({
+  subject: `Callback: ${inquiry.name}`,
+  heading: 'Someone would like a call back',
+  intro: [inquiry.message],
+  rows: [['Name', inquiry.name], ['Phone', inquiry.phone]],
+  action: { label: 'Open callbacks', url: `${config.publicSiteUrl}/staff/callbacks` },
+  sms: plain(`Callback request: ${cut(inquiry.name, 60)}, ${inquiry.phone}.`),
+})
 /** Someone is waiting by the phone, so this one also goes by SMS. */
-export const notifyInquiry = (inquiry: Inquiry) =>
-  alertStaff('NEW_INQUIRY', { inquiryId: inquiry.id, label: `the callback for ${inquiry.name}` }, {
-    subject: `Callback: ${inquiry.name}`,
-    heading: 'Someone would like a call back',
-    intro: [inquiry.message],
-    rows: [['Name', inquiry.name], ['Phone', inquiry.phone]],
-    action: { label: 'Open callbacks', url: `${config.publicSiteUrl}/staff/callbacks` },
-    sms: `Callback request: ${inquiry.name}, ${inquiry.phone}.`,
-  }, true)
+export const notifyInquiry = (inquiry: Inquiry) => alertStaff('NEW_INQUIRY', { inquiryId: inquiry.id, label: `the callback for ${inquiry.name}` }, inquiryMessage(inquiry), true)
 
 const pending = new Set<Promise<unknown>>()
 

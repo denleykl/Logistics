@@ -4,7 +4,7 @@ import FleetCatalog from '@/components/site/FleetCatalog'
 import Notice from '@/components/ui/Notice'
 import SectionLink from '@/components/site/SectionLink'
 import { readApi, readFleet } from '@/lib/api-server'
-import { readSite } from '@/lib/site'
+import { readSite, usableSite } from '@/lib/site'
 import type { Site, Terms } from '@/lib/types'
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -14,10 +14,11 @@ export async function generateMetadata(): Promise<Metadata> {
 
 async function LiveCatalog() {
   const [fleet, terms, site] = await Promise.all([readFleet(), readApi<Terms>('/api/quote/terms'), readApi<Site>('/api/site')])
-  if (!fleet.data || !terms.data || !site.data) {
+  const details = usableSite(site.data)
+  if (!fleet.data || !terms.data || !details) {
     return <Notice tone="warning">We cannot show the live fleet just now. Please refresh in a few minutes, or <SectionLink section="callback" className="link font-semibold">ask us for a callback</SectionLink> and we will tell you what is free.</Notice>
   }
-  return <FleetCatalog items={fleet.data} terms={terms.data} site={site.data} />
+  return <FleetCatalog items={fleet.data} terms={terms.data} site={details} />
 }
 
 export default async function FleetPage() {
