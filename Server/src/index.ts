@@ -56,15 +56,15 @@ if (business.demo) console.warn('[settings] Running with made-up contact and pay
 else if (!business.payments.paybill && !business.payments.bankAccountNumber) console.warn('[settings] No payment details set: quotes will ask clients to wait until you send them.')
 
 void checkAgreement().then(() => {
-  if (closing) return
-  server = createApp().listen(config.port, (error?: Error) => {
+ if (closing) return
+  server = createApp().listen(config.port, '0.0.0.0', (error?: Error) => {
     // Express 5 also calls this when listening FAILS. Ignoring `error` would print "running" for a dead server.
     if (error) {
       const inUse = (error as NodeJS.ErrnoException).code === 'EADDRINUSE'
       console.error(inUse ? `\nPort ${config.port} is already in use. Stop the other process (lsof -i :${config.port}) or set PORT in Server/.env.\n` : error)
       process.exit(1)
     }
-    console.log(`API listening on http://localhost:${config.port}`)
+    console.log(`API listening on http://0.0.0.0:${config.port}`)
     void checkDatabase()
   })
   stopWorker = startLeaseExpiryWorker()
