@@ -281,7 +281,7 @@ function ApproveForm({ booking: b, now, onOpen, onDone, onRevise, onApproved, se
 
 /** What to expect next: the rest of the upfront amount, or the months now due. */
 function nextAmount(b: BookingDetail) {
-  const paid = b.amountPaid ?? 0
+  const paid = b.netPaid
   if (b.status === 'APPROVED') return Math.max(0, b.upfrontDue - paid)
   return b.nextPayment?.amountKes ?? Math.max(0, (b.totalQuoteAmount ?? 0) - paid)
 }
@@ -292,9 +292,11 @@ export function PaymentForm({ booking: b, onDone, secondary }: PrimaryProps) {
   const { fieldErrors } = action
   const upfront = b.status === 'APPROVED'
   const outstanding = nextAmount(b)
+  const [today] = useState(() => isoDay(new Date()))
   const [method, setMethod] = useState('BANK_EFT_RTGS')
   const [reference, setReference] = useState('')
   const [amount, setAmount] = useState(outstanding ? commas(outstanding) : '')
+  const [paidAt, setPaidAt] = useState('')
 
   if (role === 'OPERATIONS') {
     return (
@@ -306,18 +308,95 @@ export function PaymentForm({ booking: b, onDone, secondary }: PrimaryProps) {
   }
   return (
     <ActionForm title={upfront ? 'Verify the upfront payment' : 'Record a later payment'} submit="Verify payment" busyLabel="Verifying…" action={action} inline={!upfront} secondary={secondary} onSubmit={async () => {
-      await staffSend(`bookings/${b.id}/payments`, 'POST', { method, reference, amountKes: parseNumber(amount) })
+      await staffSend(`bookings/${b.id}/payments`, 'POST', { method, reference, amountKes: parseNumber(amount), ...(paidAt ? { paidAt } : {}) })
       await onDone()
     }}>
       <p className="text-[0.9375rem] text-muted">{upfront ? <>Still needed before dispatch: <strong className="tabular text-ink">{kes(outstanding)}</strong>. Part payments can go in one at a time.</> : 'It pays off the oldest month due first, across all machines on this booking.'} Check the company statement first.</p>
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Method" error={fieldErrors.method}>
           <select value={method} onChange={(e) => setMethod(e.target.value)}><option value="BANK_EFT_RTGS">Bank EFT / RTGS</option><option value="MPESA_PAYBILL">M-Pesa Paybill</option></select>
         </Field>
         <Field label="Receipt code" error={fieldErrors.reference}><input autoComplete="off" className="uppercase" placeholder={method === 'MPESA_PAYBILL' ? 'SGH8K92LMN' : 'Bank reference'} value={reference} onChange={(e) => setReference(e.target.value)} /></Field>
         <Field label="Amount (KES)" error={fieldErrors.amountKes}><input {...amountProps} value={amount} onChange={(e) => setAmount(e.target.value)} /></Field>
+        <Field label="Date paid" hint="Leave blank for today." error={fieldErrors.paidAt}><input type="date" max={today} value={paidAt} onChange={(e) => setPaidAt(e.target.value)} /></Field>
       </div>
     </ActionForm>
+  )
+}
+
+export function RefundForm({ booking: b, onDone }: FormProps) {
+  const { role } = useSession()
+  const action = useAction()
+  const { fieldErrors } = action
+  const [today] = useState(() => isoDay(new Date()))
+  const [method, setMethod] = useState('BANK_EFT_RTGS')
+  const [reference, setReference] = useState('')
+  const [amount, setAmount] = useState('')
+  const [refundedAt, setRefundedAt] = useState('')
+  const [reason, setReason] = useState('')
+  const [etimsCreditNoteRef, setEtimsCreditNoteRef] = useState('')
+
+  if (role === 'OPERATIONS') return null
+  return (
+    <ActionForm title="Record a refund" submit="Record refund" busyLabel="Recording…" action={action} inline onSubmit={async () => {
+      await staffSend(`bookings/${b.id}/refunds`, 'POST', {
+        method,
+        reference,
+        amountKes: parseNumber(amount),
+        ...(refundedAt ? { refundedAt } : {}),
+        reason,
+        ...(etimsCreditNoteRef.trim() ? { etimsCreditNoteRef: etimsCreditNoteRef.trim() } : {}),
+      })
+      await onDone()
+    }}>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="Method" error={fieldErrors.method}>
+          <select value={method} onChange={(e) => setMethod(e.target.value)}><option value="BANK_EFT_RTGS">Bank EFT / RTGS</option><option value="MPESA_PAYBILL">M-Pesa Paybill</option></select>
+        </Field>
+        <Field label="Reference" error={fieldErrors.reference}><input autoComplete="off" className="uppercase" placeholder={method === 'MPESA_PAYBILL' ? 'SGH8K92LMN' : 'Bank reference'} value={reference} onChange={(e) => setReference(e.target.value)} /></Field>
+        <Field label="Amount (KES)" hint={`Up to ${kes(b.netPaid)}`} error={fieldErrors.amountKes}><input {...amountProps} value={amount} onChange={(e) => setAmount(e.target.value)} /></Field>
+        <Field label="Refund date" hint="Leave blank for today." error={fieldErrors.refundedAt}><input type="date" max={today} value={refundedAt} onChange={(e) => setRefundedAt(e.target.value)} /></Field>
+      </div>
+      <Field label="Reason" error={fieldErrors.reason}><input maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Overpayment returned" /></Field>
+      <Field label="eTIMS credit note ref" hint="Optional." error={fieldErrors.etimsCreditNoteRef}><input maxLength={80} autoComplete="off" value={etimsCreditNoteRef} onChange={(e) => setEtimsCreditNoteRef(e.target.value)} /></Field>
+    </ActionForm>
+  )
+}
+
+export function EtimsRefForm({ booking: b, onDone }: FormProps) {
+  const { role } = useSession()
+  const { busy, run, formError, fieldErrors } = useAction()
+  const saved = b.etimsInvoiceRef ?? ''
+  const [editing, setEditing] = useState(false)
+  const [value, setValue] = useState(saved)
+  if (role === 'OPERATIONS') return null
+  if (!editing) {
+    if (!saved) return <button type="button" onClick={() => setEditing(true)} className="link text-[0.9375rem] font-semibold">+ Add eTIMS invoice ref</button>
+    return (
+      <p className="text-[0.9375rem]">
+        <span className="text-muted">eTIMS invoice ref:</span> <span className="font-semibold [overflow-wrap:anywhere]">{saved}</span>{' '}
+        <button type="button" onClick={() => setEditing(true)} className="link ml-1 font-semibold">Edit<span className="sr-only"> eTIMS invoice ref</span></button>
+      </p>
+    )
+  }
+  return (
+    <form onSubmit={(e) => {
+      e.preventDefault()
+      void run(async () => {
+        await staffSend(`bookings/${b.id}/etims`, 'PATCH', { etimsInvoiceRef: value.trim() || null })
+        await onDone()
+        setEditing(false)
+      })
+    }}>
+      <Field label="eTIMS invoice ref" hint="Optional external reference from eTIMS." error={fieldErrors.etimsInvoiceRef}>
+        <input maxLength={80} autoFocus autoComplete="off" value={value} onChange={(e) => setValue(e.target.value)} />
+      </Field>
+      {formError && <Notice tone="error" className="mt-3">{formError}</Notice>}
+      <div className="mt-3 flex items-center gap-4">
+        <button type="submit" disabled={busy || value.trim() === saved} className="btn btn-dark btn-sm">{busy ? 'Saving…' : 'Save ref'}</button>
+        <button type="button" onClick={() => { setValue(saved); setEditing(false) }} className="link text-[0.9375rem] font-semibold">Discard</button>
+      </div>
+    </form>
   )
 }
 
@@ -380,7 +459,7 @@ export function ReturnForm({ booking: b, item, onDone, secondary }: MachineFormP
   const [blacklistReason, setBlacklistReason] = useState('')
   const { fleetItem: unit } = item
   const last = b.items.every((i) => i.id === item.id || i.itemStatus === 'RETURNED')
-  const balance = (b.totalQuoteAmount ?? 0) - (b.amountPaid ?? 0)
+  const balance = (b.totalQuoteAmount ?? 0) - b.netPaid
   const option = (value: 'READY' | 'MAINTENANCE', text: string) => (
     <label className={`flex items-center gap-3 border-[1.5px] bg-white px-3 py-2.5 font-medium ${outcome === value ? 'border-ink' : 'border-line'}`}>
       <input type="radio" name="outcome" checked={outcome === value} onChange={() => setOutcome(value)} className="size-5 shrink-0 accent-ink" />{text}
@@ -465,6 +544,7 @@ export function ResolveForm({ booking: b, item, onDone, secondary }: MachineForm
   const [resolvedOn, setResolvedOn] = useState(today)
   const [owed, setOwed] = useState(open.lessorFault ? 'yes' : 'no')
   const [compensation, setCompensation] = useState('EXTEND_END_DATE')
+  const [etimsCreditNoteRef, setEtimsCreditNoteRef] = useState('')
   const [replacing, setReplacing] = useState(false)
   const [unitId, setUnitId] = useState('')
   const [values, setValues] = useState<Record<string, string>>({})
@@ -481,6 +561,7 @@ export function ResolveForm({ booking: b, item, onDone, secondary }: MachineForm
       const { endMeterReading, startMeterReading, transportKes, hydraulics, ...condition } = values
       await staffSend(`bookings/${b.id}/items/${item.id}/breakdown/${replacing ? 'replace' : 'resolve'}`, 'POST', {
         resolvedOn, lessorFault: owed === 'yes', compensation,
+        ...(owed === 'yes' && compensation === 'INVOICE_CREDIT' && etimsCreditNoteRef.trim() ? { etimsCreditNoteRef: etimsCreditNoteRef.trim() } : {}),
         ...(replacing ? { ...condition, hydraulics: hydraulics || undefined, fleetItemId: unitId, endMeterReading: reading(endMeterReading), startMeterReading: reading(startMeterReading), transportKes: owed === 'no' && transportKes ? parseNumber(transportKes) : 0, checklistSigned } : {}),
       })
       await onDone()
@@ -491,6 +572,11 @@ export function ResolveForm({ booking: b, item, onDone, secondary }: MachineForm
         <Field label="Make up lost days?" error={fieldErrors.lessorFault}><select value={owed} onChange={(e) => setOwed(e.target.value)}>{OWED}</select></Field>
         {owed === 'yes' && <Field label="How?" className="col-span-2 sm:col-span-1"><select className="pr-5" value={compensation} onChange={(e) => setCompensation(e.target.value)}><option value="EXTEND_END_DATE">Add days to the lease</option><option value="INVOICE_CREDIT">Credit the bill</option></select></Field>}
       </div>
+      {owed === 'yes' && compensation === 'INVOICE_CREDIT' && (
+        <Field label="eTIMS credit note ref" hint="Optional." error={fieldErrors.etimsCreditNoteRef} className="sm:w-72">
+          <input maxLength={80} autoComplete="off" value={etimsCreditNoteRef} onChange={(e) => setEtimsCreditNoteRef(e.target.value)} />
+        </Field>
+      )}
       {replacing && (
         <div className="space-y-3 border-t border-line pt-4">
           {loadError && <Notice tone="error">{loadError}</Notice>}
@@ -592,7 +678,7 @@ export function CloseForm({ booking: b, kind, onDone, secondary }: PrimaryProps 
     }}>
       <p className="text-muted">
         {locked && <>{b.items.length === 1 ? `The ${b.items[0].fleetItem.name} goes` : `All ${b.items.length} machines go`} back on the public catalog. </>}
-        {b.amountPaid ? <>The client has paid {kes(b.amountPaid)}, so agree a refund with finance. </> : null}
+        {b.netPaid > 0 ? <>The client has paid {kes(b.netPaid)}, so agree a refund with finance. </> : null}
         This cannot be undone.
       </p>
       <Field label="Reason" hint="The client sees this in their email and on their booking page." error={fieldErrors.reason}><input value={reason} onChange={(e) => setReason(e.target.value)} /></Field>

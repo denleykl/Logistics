@@ -11,10 +11,11 @@ import { poolConfig } from '../lib/prisma-config'
  * prints the exact commands that bring the two back in line.
  */
 const MIGRATIONS = readdirSync(join(__dirname, '../../prisma/migrations')).filter((name) => /^\d{14}_/.test(name)).sort()
-const [INIT, LEASING, DRY_LEASE, INQUIRIES, ITEMS, FIELD_WORK, AGREEMENTS, DELIVERY_LABEL, REVISIONS, THREADS, PHASE1] = MIGRATIONS
+const [INIT, LEASING, DRY_LEASE, INQUIRIES, ITEMS, FIELD_WORK, AGREEMENTS, DELIVERY_LABEL, REVISIONS, THREADS, PHASE1, PHASE2A] = MIGRATIONS
 
 /** Columns that exist only after each migration. */
 const FINGERPRINTS: [migration: string, columns: string[]][] = [
+  [PHASE2A, ['Refund.mpesaOrBankRef', 'Refund.refundedAt', 'Refund.etimsCreditNoteRef', 'Payment.paidAt', 'Booking.etimsInvoiceRef', 'BreakdownLog.etimsCreditNoteRef']],
   [PHASE1, ['Booking.holdExpiryAlertSentAt', 'FleetItem.insuranceExpiryAlertSentAt', 'FleetItem.ntsaExpiryAlertSentAt', 'FleetOutage.source', 'FleetOutage.endedAt']],
   [THREADS, ['BookingMessage.author', 'BookingMessage.revisionId']],
   [REVISIONS, ['QuoteRevision.snapshot', 'Booking.clientType', 'Booking.quoteOutdatedAt', 'Booking.declinedByClientAt']],
@@ -92,6 +93,69 @@ async function main() {
     const fixes: string[] = failed.map((m) => `npx prisma migrate resolve --rolled-back ${m}`)
     const unrecorded = reached.filter((m) => !recorded.has(m))
     const phantom = [...recorded].filter((m) => MIGRATIONS.includes(m) && !reached.includes(m))
+
+    // Verify database-level hardening artifacts that column fingerprints alone cannot confirm.
+    const issues: { label: string; repair: string[] }[] = []
+    if (reached.includes(PHASE1)) {
+      const outageIdx = await db.query(`select 1 from pg_indexes where schemaname = 'public' and tablename = 'FleetOutage' and indexname = 'FleetOutage_one_open_per_fleet_item'`)
+      if (!outageIdx.rowCount) {
+        issues.push({
+          label: 'Missing partial unique index FleetOutage_one_open_per_fleet_item on FleetOutage.',
+          repair: [
+            'Copy and run from prisma/migrations/20261223090000_phase1_compliance_holds_outages/migration.sql:',
+            'CREATE UNIQUE INDEX "FleetOutage_one_open_per_fleet_item" ON "FleetOutage" ("fleetItemId") WHERE "endedAt" IS NULL;',
+          ],
+        })
+      }
+      const outageRls = await db.query<{ relrowsecurity: boolean }>(`select relrowsecurity from pg_class where relnamespace = 'public'::regnamespace and relname = 'FleetOutage'`)
+      if (!outageRls.rows[0]?.relrowsecurity) {
+        issues.push({
+          label: 'Row Level Security (RLS) is NOT enabled on FleetOutage.',
+          repair: ['ALTER TABLE "FleetOutage" ENABLE ROW LEVEL SECURITY;'],
+        })
+      }
+      const missingOutages = await db.query<{ id: string; registrationOrAssetCode: string }>(
+        `select f."id", f."registrationOrAssetCode"
+         from "FleetItem" f
+         where (f."isBlacklisted" = true or f."blacklistedAt" is not null)
+           and not exists (
+             select 1 from "FleetOutage" o where o."fleetItemId" = f."id" and o."endedAt" is null
+           )
+         order by f."registrationOrAssetCode"`,
+      )
+      if (missingOutages.rowCount) {
+        issues.push({
+          label: `${missingOutages.rowCount} blacklisted FleetItem row(s) are missing an open FleetOutage record: ${missingOutages.rows.map((r) => r.registrationOrAssetCode).join(', ')}.`,
+          repair: [
+            'Run this backfill SQL in the Supabase SQL editor:',
+            'INSERT INTO "FleetOutage" ("id", "fleetItemId", "reason", "source", "startedAt")',
+            `SELECT gen_random_uuid()::text, f."id", COALESCE(NULLIF(btrim(f."blacklistReason"), ''), 'Blacklisted prior to outage tracking'), 'MANUAL_BLACKLIST'::"FleetOutageSource", COALESCE(f."blacklistedAt", f."updatedAt", now())`,
+            'FROM "FleetItem" f',
+            'WHERE (f."isBlacklisted" = true OR f."blacklistedAt" IS NOT NULL)',
+            '  AND NOT EXISTS (SELECT 1 FROM "FleetOutage" o WHERE o."fleetItemId" = f."id" AND o."endedAt" IS NULL);',
+          ],
+        })
+      }
+    }
+    if (reached.includes(PHASE2A)) {
+      const refundRls = await db.query<{ relrowsecurity: boolean }>(`select relrowsecurity from pg_class where relnamespace = 'public'::regnamespace and relname = 'Refund'`)
+      if (!refundRls.rows[0]?.relrowsecurity) {
+        issues.push({
+          label: 'Row Level Security (RLS) is NOT enabled on Refund.',
+          repair: ['ALTER TABLE "Refund" ENABLE ROW LEVEL SECURITY;'],
+        })
+      }
+    }
+    if (issues.length) {
+      heading('Required schema/data artifacts are missing. Do NOT run `migrate resolve --applied` until these are repaired:')
+      for (const issue of issues) {
+        step(`- ${issue.label}`)
+        for (const line of issue.repair) step(`    ${line}`)
+      }
+      heading('After repairing them, run:')
+      step('npm run db:doctor')
+      return
+    }
 
     if (phantom.length) {
       heading('The history says these were applied, but their tables and columns are not there:')

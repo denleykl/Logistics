@@ -44,6 +44,21 @@ async function sendOnce(flag: SentFlag, items: ItemWithUnit[], now: Date, delive
   return false
 }
 
+/** Atomically claims a compliance alert only if the stored expiry still matches the read value. */
+export async function claimComplianceAlert(
+  id: string,
+  expiryField: 'insuranceExpiry' | 'inspectionExpiry',
+  alertField: 'insuranceExpiryAlertSentAt' | 'ntsaExpiryAlertSentAt',
+  expiry: Date,
+  now: Date,
+): Promise<boolean> {
+  const claim = await prisma.fleetItem.updateMany({
+    where: { id, isBlacklisted: false, [expiryField]: expiry, [alertField]: null },
+    data: { [alertField]: now },
+  })
+  return claim.count > 0
+}
+
 /**
  * One pass: reminders for leases that end and for months that fall due, bookings with a late
  * machine flagged OVERDUE, and staff alerts for both. Counts are messages, and machines on one booking
@@ -121,11 +136,7 @@ export async function runLeaseExpirySweep(): Promise<{ reminded: number; overdue
       for (const unit of units) {
         const expiry = unit[expiryField]
         if (!isExpiringWithinWindow(expiry, now) || !expiry) continue
-        const claim = await prisma.fleetItem.updateMany({
-          where: { id: unit.id, isBlacklisted: false, [alertField]: null },
-          data: { [alertField]: now },
-        })
-        if (claim.count === 0) continue
+        if (!(await claimComplianceAlert(unit.id, expiryField, alertField, expiry, now))) continue
         if (await notifyComplianceExpiry(unit, kind, expiry, now)) {
           await prisma.auditLog.create({
             data: {

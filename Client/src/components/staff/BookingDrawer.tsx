@@ -10,9 +10,10 @@ import Thread from '@/components/ui/Thread'
 import { date, dateTime, days, kes, months } from '@/lib/format'
 import { staffSend } from '@/lib/request'
 import type { AuditEntry, BookingDetail } from '@/lib/types'
-import { acceptanceText, AnswerForm, CloseForm, FieldWork, NotesForm, PaymentForm, QuoteForm } from './BookingForms'
+import { acceptanceText, AnswerForm, CloseForm, EtimsRefForm, FieldWork, NotesForm, PaymentForm, QuoteForm, RefundForm } from './BookingForms'
 import ClientStrip from './ClientStrip'
 import MachineRow from './MachineRow'
+import { useSession } from './StaffShell'
 
 const ACTIONS: Record<string, string> = {
   REQUEST_RECEIVED: 'Request received from the website',
@@ -30,6 +31,8 @@ const ACTIONS: Record<string, string> = {
   BREAKDOWN_RESOLVED: 'Breakdown closed',
   UNIT_REPLACED: 'Replaced during the lease',
   PAYMENT_VERIFIED: 'Payment verified',
+  REFUND_RECORDED: 'Refund recorded',
+  ETIMS_REF_UPDATED: 'eTIMS invoice ref updated',
   LEASE_ACTIVATED: 'Handover recorded, lease started',
   LEASE_COMPLETED: 'Lease completed',
   LEASE_OVERDUE: 'Flagged overdue',
@@ -82,8 +85,15 @@ function describe(entry: AuditEntry): { text: string; failed?: boolean } {
     entry.action === 'LEASE_EXTENDED' && `${months(Number(m.months))}, now ends ${date(String(m.endDate))}, total ${kes(Number(m.total))}`,
     entry.action === 'BREAKDOWN_REPORTED' && m.notes,
     m.downtimeDays && [`${days(Number(m.downtimeDays))} down`, m.daysAdded ? `${days(Number(m.daysAdded))} added` : m.creditKes ? `${kes(Number(m.creditKes))} credited` : 'nothing owed'].join(', '),
+    m.etimsCreditNoteRef && `eTIMS credit note ${m.etimsCreditNoteRef}`,
   ]
-  const detail = [entry.action === 'PAYMENT_VERIFIED' ? `${kes(Number(m.amountKes))}, ${m.reference}` : what, ...numbers, m.reason].filter(Boolean).map((d) => `: ${d}`).join('')
+  const detail = [
+    entry.action === 'PAYMENT_VERIFIED' || entry.action === 'REFUND_RECORDED' ? `${kes(Number(m.amountKes))}, ${m.reference}`
+      : entry.action === 'ETIMS_REF_UPDATED' ? (m.to ? String(m.to) : 'cleared')
+      : what,
+    ...numbers,
+    m.reason,
+  ].filter(Boolean).map((d) => `: ${d}`).join('')
   return { text: (ACTIONS[entry.action] ?? humanise(entry.action)) + detail }
 }
 
@@ -95,6 +105,7 @@ interface Props {
 }
 
 export default function BookingDrawer({ id, onClose, onOpen, onChange }: Props) {
+  const { role } = useSession()
   const [loaded, setLoaded] = useState<{ booking: BookingDetail; now: number } | null>(null)
   const [error, setError] = useState('')
   /** A detour from the normal next step. */
@@ -135,12 +146,13 @@ export default function BookingDrawer({ id, onClose, onOpen, onChange }: Props) 
   const can = (status: BookingDetail['status']) => b.nextStatuses.includes(status)
   const closeKind = can('REJECTED') ? 'reject' : can('CANCELLED') ? 'cancel' : null
   // Remount forms when the booking changes, so they never keep values from the previous step.
-  const step = [b.status, b.revisions.length, b.quoteAccepted, b.changedSinceQuote, b.amountPaid, b.totalQuoteAmount, ...b.items.map((i) => `${i.itemStatus}${i.endDate}${i.breakdowns.map((log) => log.resolvedAt ?? 'open')}`)].join('-')
+  const step = [b.status, b.revisions.length, b.quoteAccepted, b.changedSinceQuote, b.amountPaid, b.refunds.length, b.netPaid, b.etimsInvoiceRef ?? '', b.totalQuoteAmount, ...b.items.map((i) => `${i.itemStatus}${i.endDate}${i.breakdowns.map((log) => log.resolvedAt ?? 'open')}`)].join('-')
   const link = (text: string, onClick: () => void) => <button type="button" onClick={onClick} className="link text-[0.9375rem] font-semibold text-muted">{text}</button>
   const closeButton = closeKind && link(closeKind === 'reject' ? 'Reject request' : 'Cancel booking', () => setDetour('closing'))
   const form = { booking: b, now, onOpen, onDone: refresh, secondary: closeButton }
   const rows = <ul>{b.items.map((item) => <MachineRow key={item.id} booking={b} item={item} now={now} onOpen={onOpen} onDone={refresh} />)}</ul>
-  const balance = (b.totalQuoteAmount ?? 0) - (b.amountPaid ?? 0)
+  const balance = (b.totalQuoteAmount ?? 0) - b.netPaid
+  const canFinance = role === 'ADMIN' || role === 'FINANCE'
   const version = b.revisions.at(-1)
   const waiting = b.messages.findLast((m) => m.author !== 'SYSTEM')?.author === 'CLIENT'
   const failed = b.auditLogs.filter((entry) => describe(entry).failed).length
@@ -200,13 +212,20 @@ export default function BookingDrawer({ id, onClose, onOpen, onChange }: Props) 
               <LedgerRow label={b.vatAmount === null ? 'Total, no VAT' : `Total, with ${kes(b.vatAmount)} VAT`} value={kes(b.totalQuoteAmount)} />
               {b.adjustments.credits > 0 && <LedgerRow label="Includes a breakdown credit of" value={kes(b.adjustments.credits)} />}
               {b.adjustments.replacementTransport > 0 && <LedgerRow label="Includes replacement transport of" value={kes(b.adjustments.replacementTransport)} />}
-              {b.payments.map((p) => <LedgerRow key={p.id} label={<>{date(p.createdAt)}, {p.mpesaOrBankRef}{p.verifiedBy && `, verified by ${p.verifiedBy.name}`}</>} value={`−\u00a0${kes(p.amountKes)}`} />)}
-              {b.payments.length > 0 && <LedgerRow strong label={balance < 0 ? 'Paid above the total' : 'Balance'} value={kes(Math.abs(balance))} />}
+              {b.payments.map((p) => <LedgerRow key={p.id} label={<>{date(p.paidAt)}, {p.mpesaOrBankRef}{p.verifiedBy && `, verified by ${p.verifiedBy.name}`}</>} value={`−\u00a0${kes(p.amountKes)}`} />)}
+              {b.refunds.map((r) => <LedgerRow key={r.id} label={<>Refund {date(r.refundedAt)}, {r.mpesaOrBankRef}{r.recordedBy && `, by ${r.recordedBy.name}`}{r.etimsCreditNoteRef && `, eTIMS ${r.etimsCreditNoteRef}`} — {r.reason}</>} value={`+\u00a0${kes(r.amountKes)}`} />)}
+              {(b.payments.length > 0 || b.refunds.length > 0) && <LedgerRow strong label={balance < 0 ? 'Paid above the total' : 'Balance'} value={kes(Math.abs(balance))} />}
             </Ledger>
             {b.revisions.length > 1 && <details className="mt-3"><summary className="mb-2 font-semibold">Earlier versions ({b.revisions.length - 1})</summary><EarlierVersions versions={b.revisions.slice(0, -1)} about={(v) => [v.sentBy && `Sent by ${v.sentBy.name}.`, acceptanceText(v)].filter(Boolean).join(' ') || null} /></details>}
             {b.nextPayment && <p className={`tabular mt-2 text-[0.9375rem] ${b.nextPayment.late ? 'font-semibold text-red' : 'text-muted'}`}>{b.nextPayment.late ? `${kes(b.nextPayment.amountKes)} is late, due since ${date(b.nextPayment.dueDate)}` : `Next payment: ${kes(b.nextPayment.amountKes)} by ${date(b.nextPayment.dueDate)}`}</p>}
+            {canFinance && ['QUOTED', 'APPROVED', 'PAID', 'ACTIVE', 'OVERDUE', 'COMPLETED'].includes(b.status) && (
+              <div key={`etims-${b.etimsInvoiceRef ?? ''}`} className="mt-3"><EtimsRefForm booking={b} onDone={refresh} /></div>
+            )}
             {['PAID', 'ACTIVE', 'OVERDUE', 'COMPLETED'].includes(b.status) && balance > 0 && (
               <details className="mt-3" open={b.nextPayment?.late}><summary className="font-semibold">Record a later payment</summary><div key={step} className="mt-4"><PaymentForm booking={b} onDone={refresh} /></div></details>
+            )}
+            {canFinance && b.netPaid > 0 && (
+              <details className="mt-3"><summary className="font-semibold">Record a refund</summary><div key={`refund-${step}`} className="mt-4"><RefundForm booking={b} onDone={refresh} /></div></details>
             )}
           </section>
         )}

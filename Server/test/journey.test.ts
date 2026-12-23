@@ -6,6 +6,7 @@ type App = Awaited<ReturnType<typeof startApp>>
 let app: App
 let admin: Record<string, string>
 let operations: Record<string, string>
+let finance: Record<string, string>
 let unitNumber = 0
 const PASSWORD = 'correct-horse-battery'
 const DAY = 86_400_000
@@ -80,10 +81,11 @@ before(async () => {
   app = await startApp()
   const { hashSync } = await import('bcryptjs')
   const hash = hashSync(PASSWORD, 4)
-  await query(`INSERT INTO "StaffUser" (id, email, name, "passwordHash", role) VALUES ('adm', 'admin@test.com', 'Admin', $1, 'ADMIN'), ('ops', 'ops@test.com', 'Ops', $1, 'OPERATIONS'), ('off', 'off@test.com', 'Gone', $1, 'ADMIN')`, [hash])
+  await query(`INSERT INTO "StaffUser" (id, email, name, "passwordHash", role) VALUES ('adm', 'admin@test.com', 'Admin', $1, 'ADMIN'), ('ops', 'ops@test.com', 'Ops', $1, 'OPERATIONS'), ('fin', 'fin@test.com', 'Finance', $1, 'FINANCE'), ('off', 'off@test.com', 'Gone', $1, 'ADMIN')`, [hash])
   const login = async (email: string) => ({ authorization: `Bearer ${(await app.call('POST', '/api/auth/login', { email, password: PASSWORD })).body.token}` })
   admin = await login('Admin@Test.com ')
   operations = await login('ops@test.com')
+  finance = await login('fin@test.com')
 })
 after(async () => {
   const { flushNotifications } = await import('../src/lib/notifications')
@@ -1426,4 +1428,144 @@ test('FleetOutage tracks manual blacklist, maintenance return, and breakdown swa
   assert.deepEqual([rows[0].source, rows[0].reason, rows[0].bookingId, rows[0].breakdownLogId, rows[0].endedAt], ['BREAKDOWN_SWAP', 'Injector failure', swapBooking.id, breakdownId, null])
   assert.equal((await app.call('POST', `/api/fleet/${swapOld}/clear`, {}, admin)).status, 200)
   assert.ok((await outagesOf(swapOld))[0].endedAt)
+})
+
+test('stale compliance expiry claim fails when expiry date was renewed after findMany', async () => {
+  const { nairobiDay, addDays } = await import('../src/lib/dates')
+  const { claimComplianceAlert } = await import('../src/lib/lease-expiry')
+  const { prisma } = await import('../src/lib/prisma')
+  const day = (offset: number) => nairobiDay(addDays(new Date(), offset))
+  const unitId = await addUnit({ insuranceExpiry: day(5) })
+  const before = await prisma.fleetItem.findUniqueOrThrow({ where: { id: unitId }, select: { insuranceExpiry: true } })
+  const staleExpiry = before.insuranceExpiry!
+
+  // Renew insurance after the sweep read the stale date
+  const renew = await app.call('PATCH', `/api/fleet/${unitId}`, { insuranceExpiry: day(180) }, admin)
+  assert.equal(renew.status, 200)
+  const after = await prisma.fleetItem.findUniqueOrThrow({ where: { id: unitId }, select: { insuranceExpiry: true, insuranceExpiryAlertSentAt: true } })
+
+  // Stale claim must be rejected and leave insuranceExpiryAlertSentAt null
+  assert.equal(await claimComplianceAlert(unitId, 'insuranceExpiry', 'insuranceExpiryAlertSentAt', staleExpiry, new Date()), false)
+  const stillNull = await prisma.fleetItem.findUniqueOrThrow({ where: { id: unitId }, select: { insuranceExpiryAlertSentAt: true } })
+  assert.equal(stillNull.insuranceExpiryAlertSentAt, null)
+
+  // Claim with current expiry succeeds
+  assert.equal(await claimComplianceAlert(unitId, 'insuranceExpiry', 'insuranceExpiryAlertSentAt', after.insuranceExpiry!, new Date()), true)
+})
+
+test('Payment.paidAt defaults to now, stores past dates, and rejects future Nairobi dates', async () => {
+  const { nairobiDay, addDays, parseNairobiDay } = await import('../src/lib/dates')
+  const pastDay = nairobiDay(addDays(new Date(), -5))
+  const tomorrow = nairobiDay(addDays(new Date(), 1))
+
+  const b = await bookingAt('APPROVED')
+  // Reject future Nairobi date
+  const bad = await act(b.id, 'payments', { ...bank(100_000), paidAt: tomorrow }, finance)
+  assert.equal(bad.status, 400)
+  assert.ok(bad.body.fields?.paidAt)
+
+  // Past date persists on Payment.paidAt
+  const past = await act(b.id, 'payments', { ...bank(300_000), paidAt: pastDay }, finance)
+  assert.equal(past.status, 200)
+  // Default (omitted) paidAt sets roughly now
+  const nowPay = await act(b.id, 'payments', bank(460_000), finance)
+  assert.equal(nowPay.status, 200)
+
+  const info = await detail(b.id)
+  assert.equal(nairobiDay(new Date(info.payments[0].paidAt)), pastDay)
+  assert.ok(new Date(info.payments[0].paidAt).getTime() === parseNairobiDay(pastDay)!.getTime())
+  assert.equal(nairobiDay(new Date(info.payments[1].paidAt)), nairobiDay())
+})
+
+test('refunds enforce role gate, unique normalized ref, net-cash cap, audit, system message, and billing updates', async () => {
+  const { nairobiDay, addDays } = await import('../src/lib/dates')
+  const b = await bookingAt('ACTIVE')
+  // Pay month 2 as well so gross paid = 760,000 + 720,000 = 1,480,000
+  assert.equal((await act(b.id, 'payments', bank(720_000), finance)).status, 200)
+  const before = await detail(b.id)
+  assert.equal(before.items[0].paidMonths, 2)
+
+  // Role gate: OPERATIONS rejected
+  const denied = await act(b.id, 'refunds', { method: 'BANK_EFT_RTGS', reference: 'REF001', amountKes: 100_000, reason: 'Ops attempt' }, operations)
+  assert.equal(denied.status, 403)
+
+  // Future refundedAt rejected
+  const future = await act(b.id, 'refunds', { method: 'BANK_EFT_RTGS', reference: 'REF001', amountKes: 100_000, refundedAt: nairobiDay(addDays(new Date(), 1)), reason: 'Future date' }, finance)
+  assert.equal(future.status, 400)
+  assert.ok(future.body.fields?.refundedAt)
+
+  // Cannot refund more than net paid (1,480,000)
+  const tooMuch = await act(b.id, 'refunds', { method: 'BANK_EFT_RTGS', reference: 'REF001', amountKes: 1_480_001, reason: 'Too much' }, finance)
+  assert.deepEqual([tooMuch.status, tooMuch.body.code], [400, 'REFUND_EXCEEDS_PAID'])
+
+  // Partial refund by FINANCE succeeds, normalizes ref, persists eTIMS credit note ref
+  const first = await act(b.id, 'refunds', { method: 'BANK_EFT_RTGS', reference: ' ref 001 ', amountKes: 200_000, reason: 'Partial credit payout', etimsCreditNoteRef: 'CN-2026-001' }, finance)
+  assert.equal(first.status, 201)
+
+  // Duplicate normalized ref rejected with 409
+  const dup = await act(b.id, 'refunds', { method: 'BANK_EFT_RTGS', reference: 'REF001', amountKes: 50_000, reason: 'Dup ref' }, admin)
+  assert.deepEqual([dup.status, dup.body.code], [409, 'DUPLICATE_REFUND'])
+
+  // Second refund cannot exceed remaining net held (1,280,000)
+  const tooMuchAfter = await act(b.id, 'refunds', { method: 'BANK_EFT_RTGS', reference: 'REF002', amountKes: 1_280_001, reason: 'Exceeds net' }, admin)
+  assert.deepEqual([tooMuchAfter.status, tooMuchAfter.body.code], [400, 'REFUND_EXCEEDS_PAID'])
+
+  // Verify billing, audit log, and system message updated
+  const after = await detail(b.id)
+  assert.equal(after.amountPaid, 1_480_000)
+  assert.equal(after.totalRefunded, 200_000)
+  assert.equal(after.netPaid, 1_280_000)
+  assert.equal(after.refunds[0].mpesaOrBankRef, 'REF001')
+  assert.equal(after.refunds[0].etimsCreditNoteRef, 'CN-2026-001')
+  assert.equal(after.items[0].paidMonths, 1, 'refund drops covered months from 2 back to 1')
+  assert.equal(after.nextPayment.amountKes, 200_000, 'next payment reflects remaining net paid')
+  const [audit] = await query<{ action: string; metadata: Record<string, unknown> }>(
+    `SELECT action, metadata FROM "AuditLog" WHERE "bookingId" = $1 AND action = 'REFUND_RECORDED'`,
+    [b.id],
+  )
+  assert.ok(audit)
+  assert.deepEqual([audit.metadata.reference, audit.metadata.amountKes, audit.metadata.etimsCreditNoteRef], ['REF001', 200_000, 'CN-2026-001'])
+  assert.ok(after.messages.some((m: { author: string; body: string }) => m.author === 'SYSTEM' && /REF001/.test(m.body)))
+
+  // Refund works on a CANCELLED booking with prior payments
+  const cancelled = await bookingAt('APPROVED')
+  assert.equal((await act(cancelled.id, 'payments', bank(200_000), finance)).status, 200)
+  assert.equal((await act(cancelled.id, 'cancel', { reason: 'Client withdrew' }, admin)).status, 200)
+  const cancelRefund = await act(cancelled.id, 'refunds', { method: 'BANK_EFT_RTGS', reference: 'REF-CANCEL-1', amountKes: 200_000, reason: 'Cancelled booking refund' }, finance)
+  assert.equal(cancelRefund.status, 201)
+  assert.equal((await detail(cancelled.id)).netPaid, 0)
+})
+
+test('eTIMS invoice ref PATCH and breakdown credit note ref persist with audit log', async () => {
+  const b = await bookingAt('ACTIVE')
+  await backdate(b.id, 10)
+
+  // Role gate: OPERATIONS cannot update booking eTIMS invoice ref
+  assert.equal((await app.call('PATCH', `/api/bookings/${b.id}/etims`, { etimsInvoiceRef: 'INV-1' }, operations)).status, 403)
+
+  // FINANCE sets, ADMIN updates, and FINANCE clears
+  const set = await app.call('PATCH', `/api/bookings/${b.id}/etims`, { etimsInvoiceRef: '  INV-2026-001  ' }, finance)
+  assert.equal(set.status, 200)
+  assert.equal(set.body.etimsInvoiceRef, 'INV-2026-001')
+
+  const updated = await app.call('PATCH', `/api/bookings/${b.id}/etims`, { etimsInvoiceRef: 'INV-2026-002' }, admin)
+  assert.equal(updated.status, 200)
+  assert.equal(updated.body.etimsInvoiceRef, 'INV-2026-002')
+
+  const cleared = await app.call('PATCH', `/api/bookings/${b.id}/etims`, { etimsInvoiceRef: '' }, finance)
+  assert.equal(cleared.status, 200)
+  assert.equal(cleared.body.etimsInvoiceRef, null)
+
+  const logs = await query<{ metadata: Record<string, unknown> }>(
+    `SELECT metadata FROM "AuditLog" WHERE "bookingId" = $1 AND action = 'ETIMS_REF_UPDATED' ORDER BY "createdAt"`,
+    [b.id],
+  )
+  assert.equal(logs.length, 3)
+  assert.deepEqual(logs.map((l) => [l.metadata.from, l.metadata.to]), [[null, 'INV-2026-001'], ['INV-2026-001', 'INV-2026-002'], ['INV-2026-002', null]])
+
+  // Breakdown resolution with INVOICE_CREDIT persists etimsCreditNoteRef
+  await onItem(b.id, 'breakdown', fault({ reportedOn: dayOf(new Date(Date.now() - 3 * DAY).toISOString()) }))
+  const resolved = await onItem(b.id, 'breakdown/resolve', fixed({ compensation: 'INVOICE_CREDIT', etimsCreditNoteRef: 'CN-BRK-01' }))
+  assert.equal(resolved.status, 200)
+  assert.equal(resolved.body.items[0].breakdowns[0].etimsCreditNoteRef, 'CN-BRK-01')
 })

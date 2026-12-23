@@ -1,8 +1,8 @@
 import type { BookingStatus, Prisma } from '@prisma/client'
 import { Router, type Response } from 'express'
-import { nextPayment, paidThrough } from '../lib/billing'
+import { netPaid, nextPayment, paidThrough, totalRefunded } from '../lib/billing'
 import {
-  acceptQuote, approve, canTransition, close, extendLease, handOver, holdersOf, isLate, removeMachine, reportBreakdown, resolveBreakdown, sendQuote,
+  acceptQuote, approve, canTransition, close, extendLease, handOver, holdersOf, isLate, recordRefund, removeMachine, reportBreakdown, resolveBreakdown, sendQuote,
   swapMachine, takeBack, verifyPayment, withItems, type Resolution,
 } from '../lib/booking-state-machine'
 import { deliveryOf } from '../lib/delivery'
@@ -14,7 +14,7 @@ import { adjustments, liveItems, upfrontDue } from '../lib/pricing'
 import { prisma } from '../lib/prisma'
 import { trackingKey } from '../lib/tracking'
 import {
-  breakdownSchema, closeSchema, recordAcceptanceSchema, extendSchema, handoverSchema, listBookingsSchema, messageSchema, notesSchema, paymentSchema, removeSchema, replaceSchema, resolveSchema,
+  breakdownSchema, closeSchema, etimsSchema, recordAcceptanceSchema, extendSchema, handoverSchema, listBookingsSchema, messageSchema, notesSchema, paymentSchema, refundSchema, removeSchema, replaceSchema, resolveSchema,
   returnSchema, sendQuoteSchema, swapSchema,
 } from '../lib/validation'
 import { rules } from '../settings'
@@ -37,7 +37,9 @@ router.get('/', async (req, res) => {
         OR: [
           { referenceCode: contains }, { clientName: contains }, { companyName: contains }, { kraPin: contains },
           { siteLocation: contains }, { clientPhone: contains },
-          { items: { some: { removedAt: null, fleetItem: { OR: [{ name: contains }, { registrationOrAssetCode: contains }] } } } }, { payments: { some: { mpesaOrBankRef: contains } } },
+          { items: { some: { removedAt: null, fleetItem: { OR: [{ name: contains }, { registrationOrAssetCode: contains }] } } } },
+          { payments: { some: { mpesaOrBankRef: contains } } },
+          { refunds: { some: { mpesaOrBankRef: contains } } },
         ],
       }
     : {}
@@ -56,6 +58,7 @@ router.get('/', async (req, res) => {
         },
         revisions: { orderBy: { number: 'desc' }, take: 1, select: { number: true, acceptedAt: true, acceptanceEndedAt: true } },
         messages: { where: { author: { not: 'SYSTEM' } }, orderBy: { createdAt: 'desc' }, take: 1, select: { author: true } },
+        refunds: { select: { amountKes: true } },
       },
       orderBy: { createdAt: 'desc' },
       skip: (page - 1) * PAGE_SIZE,
@@ -65,7 +68,19 @@ router.get('/', async (req, res) => {
     prisma.booking.groupBy({ by: ['status'], where: search, _count: true }),
   ])
   const counts = Object.fromEntries(groups.map((g) => [g.status, g._count])) as Partial<Record<BookingStatus, number>>
-  res.json({ items: items.map(({ revisions, messages, ...b }) => ({ ...b, quoteAccepted: b.status === 'QUOTED' && isAccepted({ revisions }), awaitingReply: isAwaitingReply(messages) })), total, page, pageSize: PAGE_SIZE, counts })
+  res.json({
+    items: items.map(({ revisions, messages, refunds, ...b }) => ({
+      ...b,
+      totalRefunded: totalRefunded({ refunds }),
+      netPaid: netPaid({ amountPaid: b.amountPaid, refunds }),
+      quoteAccepted: b.status === 'QUOTED' && isAccepted({ revisions }),
+      awaitingReply: isAwaitingReply(messages),
+    })),
+    total,
+    page,
+    pageSize: PAGE_SIZE,
+    counts,
+  })
 })
 
 router.get('/:id', async (req, res) => {
@@ -75,6 +90,7 @@ router.get('/:id', async (req, res) => {
       items: { where: { removedAt: null }, ...withItems.items },
       revisions: { orderBy: { number: 'asc' }, include: { sentBy: { select: { name: true } }, acceptedBy: { select: { name: true } } } },
       payments: { orderBy: { createdAt: 'asc' }, include: { verifiedBy: { select: { name: true } } } },
+      refunds: { orderBy: { refundedAt: 'asc' }, include: { recordedBy: { select: { name: true } } } },
       auditLogs: { orderBy: { createdAt: 'desc' }, include: { staffUser: { select: { name: true } } } },
     },
   })
@@ -87,6 +103,8 @@ router.get('/:id', async (req, res) => {
     ...booking,
     items: booking.items.map((i) => ({ ...i, overdue: isLate(i, now), paidMonths: paidThrough(booking, i).months, lockedBy: (i.itemStatus === 'PENDING' && holders.get(i.fleetItemId)) || null })),
     upfrontDue: upfrontDue(booking),
+    totalRefunded: totalRefunded(booking),
+    netPaid: netPaid(booking),
     adjustments: adjustments(booking.items),
     nextPayment: ['PAID', 'ACTIVE', 'OVERDUE'].includes(booking.status) ? nextPayment(booking, now) : null,
     quoteAccepted: isAccepted(booking),
@@ -142,6 +160,34 @@ router.post('/:id/payments', requireRole('ADMIN', 'FINANCE'), async (req, res) =
   res.json({ booking, outcome, upfrontDue: due })
 })
 
+router.post('/:id/refunds', requireRole('ADMIN', 'FINANCE'), async (req, res) => {
+  const input = refundSchema.parse(req.body ?? {})
+  const booking = await recordRefund(idOf(req), staffOf(res).id, input)
+  res.status(201).json(booking)
+})
+
+router.patch('/:id/etims', requireRole('ADMIN', 'FINANCE'), async (req, res) => {
+  const { etimsInvoiceRef } = etimsSchema.parse(req.body ?? {})
+  const id = idOf(req)
+  const booking = await prisma.$transaction(async (tx) => {
+    const before = await tx.booking.findUnique({ where: { id }, select: { id: true, status: true, etimsInvoiceRef: true } })
+    if (!before) throw notFound('Booking')
+    const updated = await tx.booking.update({ where: { id }, data: { etimsInvoiceRef } })
+    await tx.auditLog.create({
+      data: {
+        bookingId: id,
+        staffUserId: staffOf(res).id,
+        action: 'ETIMS_REF_UPDATED',
+        previousStatus: before.status,
+        newStatus: before.status,
+        metadata: { from: before.etimsInvoiceRef, to: etimsInvoiceRef },
+      },
+    })
+    return updated
+  })
+  res.json(booking)
+})
+
 router.post('/:id/items/:itemId/handover', async (req, res) => {
   const { startMeterReading, checklistSigned: _signed, ...condition } = handoverSchema.parse(req.body ?? {})
   const itemId = itemIdOf(req)
@@ -185,8 +231,8 @@ async function closeBreakdown(req: Params, res: Response, input: Resolution) {
 }
 router.post('/:id/items/:itemId/breakdown/resolve', (req, res) => closeBreakdown(req, res, resolveSchema.parse(req.body ?? {})))
 router.post('/:id/items/:itemId/breakdown/replace', (req, res) => {
-  const { fuel, tyresOrTracks, hydraulics, notes, resolvedOn, lessorFault, compensation, checklistSigned: _signed, ...units } = replaceSchema.parse(req.body ?? {})
-  return closeBreakdown(req, res, { resolvedOn, lessorFault, compensation, replacement: { ...units, condition: { fuel, tyresOrTracks, hydraulics, notes } } })
+  const { fuel, tyresOrTracks, hydraulics, notes, resolvedOn, lessorFault, compensation, etimsCreditNoteRef, checklistSigned: _signed, ...units } = replaceSchema.parse(req.body ?? {})
+  return closeBreakdown(req, res, { resolvedOn, lessorFault, compensation, etimsCreditNoteRef, replacement: { ...units, condition: { fuel, tyresOrTracks, hydraulics, notes } } })
 })
 
 for (const [path, status] of [['reject', 'REJECTED'], ['cancel', 'CANCELLED']] as const) {

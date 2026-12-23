@@ -101,7 +101,7 @@ export default function BookingTable({ groups, now, plain = false, onOpen, onSho
                 <td>{b.siteLocation}</td>
                 <td>
                   <span className="font-semibold">{kes(b.totalQuoteAmount ?? b.items.reduce((sum, i) => sum + i.monthlyRateSnapshot * i.durationMonths, 0))}</span><br />
-                  <span className="text-muted">{b.amountPaid ? `${kes(b.amountPaid)} paid` : `${monthsRange(b.items)}${b.totalQuoteAmount === null ? ', estimate' : ''}`}</span>
+                  <span className="text-muted">{(b.netPaid ?? b.amountPaid) ? `${kes((b.netPaid ?? b.amountPaid)!)} paid` : `${monthsRange(b.items)}${b.totalQuoteAmount === null ? ', estimate' : ''}`}</span>
                 </td>
                 <td><KeyDate b={b} now={now} /></td>
               </tr>

@@ -213,3 +213,61 @@ test('phase 1 migration adds alert columns, RLS, partial index, and backfills bl
   const rls = await query<{ relrowsecurity: boolean }>(`SELECT relrowsecurity FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relname = 'FleetOutage'`)
   assert.deepEqual(rls, [{ relrowsecurity: true }])
 })
+
+test('phase 2a migration backfills Payment.paidAt, adds Refund with RLS & constraints, eTIMS refs, and report indexes', async () => {
+  await resetDatabase()
+  await migrate(0, 11)
+  await query(`
+    INSERT INTO "Booking" (id, "referenceCode", status, "clientName", "companyName", "clientEmail", "siteLocation", "breakdownCreditDivisor", "updatedAt")
+    VALUES ('b-p2a', 'LGS-2026-0999', 'PAID', 'Kamau', 'Kamau Ltd', 'k@x.co', 'Thika', 30, now());
+    INSERT INTO "Payment" (id, "bookingId", method, "mpesaOrBankRef", "amountKes", "createdAt")
+    VALUES ('pay-old', 'b-p2a', 'BANK_EFT_RTGS', 'OLDREF123', 500000, '2026-12-01T08:00:00Z');
+    INSERT INTO "StaffUser" (id, email, "passwordHash", name, role)
+    VALUES ('fin-1', 'fin@x.co', 'hash', 'Finance', 'FINANCE');
+  `)
+  await migrate(11, 12)
+
+  // Payment.paidAt backfilled from historic createdAt
+  const [pay] = await query<{ paidAt: Date; createdAt: Date }>('SELECT "paidAt", "createdAt" FROM "Payment" WHERE id = \'pay-old\'')
+  assert.deepEqual(pay.paidAt, pay.createdAt)
+
+  // Refund RLS enabled
+  const rls = await query<{ relrowsecurity: boolean }>(`SELECT relrowsecurity FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relname = 'Refund'`)
+  assert.deepEqual(rls, [{ relrowsecurity: true }])
+
+  // Refund CHECK ("amountKes" >= 1) and unique ref
+  await assert.rejects(
+    query(`INSERT INTO "Refund" (id, "bookingId", "amountKes", method, "mpesaOrBankRef", reason, "recordedById") VALUES ('r-bad', 'b-p2a', 0, 'BANK_EFT_RTGS', 'REFZERO1', 'bad', 'fin-1')`),
+    /Refund_amountKes_positive/,
+  )
+  await query(`INSERT INTO "Refund" (id, "bookingId", "amountKes", method, "mpesaOrBankRef", reason, "etimsCreditNoteRef", "recordedById") VALUES ('r-ok', 'b-p2a', 100000, 'BANK_EFT_RTGS', 'REFOK1', 'Overpayment', 'CN-001', 'fin-1')`)
+  await assert.rejects(
+    query(`INSERT INTO "Refund" (id, "bookingId", "amountKes", method, "mpesaOrBankRef", reason, "recordedById") VALUES ('r-dup', 'b-p2a', 1000, 'BANK_EFT_RTGS', 'REFOK1', 'Duplicate', 'fin-1')`),
+    /Refund_mpesaOrBankRef_key/,
+  )
+
+  // eTIMS columns exist on Booking and BreakdownLog
+  await query(`UPDATE "Booking" SET "etimsInvoiceRef" = 'INV-001' WHERE id = 'b-p2a'`)
+  const [b] = await query<{ etimsInvoiceRef: string | null }>('SELECT "etimsInvoiceRef" FROM "Booking" WHERE id = \'b-p2a\'')
+  assert.equal(b.etimsInvoiceRef, 'INV-001')
+  const cols = await query<{ column_name: string }>(`SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'BreakdownLog' AND column_name = 'etimsCreditNoteRef'`)
+  assert.equal(cols.length, 1)
+
+  // All 10 date-range report indexes exist
+  const expectedIndexes = [
+    'Payment_paidAt_idx',
+    'Payment_createdAt_idx',
+    'Refund_refundedAt_idx',
+    'Refund_bookingId_idx',
+    'Booking_createdAt_idx',
+    'Booking_paidAt_idx',
+    'Booking_completedAt_idx',
+    'BookingItem_activatedAt_idx',
+    'BookingItem_returnedAt_idx',
+    'BreakdownLog_reportedAt_idx',
+  ]
+  const found = new Set(
+    (await query<{ indexname: string }>(`SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND indexname = ANY($1::text[])`, [expectedIndexes])).map((r) => r.indexname),
+  )
+  assert.deepEqual(expectedIndexes.filter((name) => !found.has(name)), [])
+})

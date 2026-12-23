@@ -18,7 +18,32 @@ export interface BillableBooking<T extends BillableItem = BillableItem> {
   /** Null: no VAT. */
   vatRate: number | null
   amountPaid: number | null
+  /** Optional recorded refunds; omitted callers treat total refunded as 0. */
+  refunds?: { amountKes: number }[]
   items: T[]
+}
+
+/** Total cash refunded to the client on this booking. */
+export const totalRefunded = (booking: { refunds?: { amountKes: number }[] }): number =>
+  (booking.refunds ?? []).reduce((total, r) => total + r.amountKes, 0)
+
+/** Net cash held on this booking (verified payments minus recorded refunds). */
+export const netPaid = (booking: { amountPaid: number | null; refunds?: { amountKes: number }[] }): number =>
+  Math.max(0, (booking.amountPaid ?? 0) - totalRefunded(booking))
+
+/** Gross paid, refunded, net paid, remaining balance, and overpayment for a booking. */
+export function balanceSummary(booking: { totalQuoteAmount: number | null; amountPaid: number | null; refunds?: { amountKes: number }[] }) {
+  const grossPaid = booking.amountPaid ?? 0
+  const refunded = totalRefunded(booking)
+  const net = Math.max(0, grossPaid - refunded)
+  const total = booking.totalQuoteAmount
+  return {
+    grossPaid,
+    refunded,
+    netPaid: net,
+    remaining: total === null ? 0 : Math.max(0, total - net),
+    overpayment: total === null ? 0 : Math.max(0, net - total),
+  }
 }
 
 interface Charge {
@@ -59,7 +84,8 @@ function schedule(booking: BillableBooking) {
 
 /** Months covered for one machine, and the day the next one starts (null until it is on site). */
 export function paidThrough(booking: BillableBooking, item: BillableItem): { months: number; date: Date | null } {
-  const months = schedule(booking).filter((c) => c.itemId === item.id && c.month && c.cost <= (booking.amountPaid ?? 0)).length
+  const paid = netPaid(booking)
+  const months = schedule(booking).filter((c) => c.itemId === item.id && c.month && c.cost <= paid).length
   return { months, date: item.activatedAt && monthEnd(item, item.activatedAt, months) }
 }
 
@@ -67,12 +93,13 @@ export function paidThrough(booking: BillableBooking, item: BillableItem): { mon
 export function owedBy(booking: BillableBooking, date: Date): number {
   const day = nairobiDay(date)
   const due = schedule(booking).filter((c) => c.due === -Infinity || (c.due !== Infinity && nairobiDay(new Date(c.due)) <= day))
-  return Math.max(0, (due.at(-1)?.cost ?? 0) - (booking.amountPaid ?? 0))
+  return Math.max(0, (due.at(-1)?.cost ?? 0) - netPaid(booking))
 }
 
 /** The next payment to expect, with anything already late included. Null when nothing dated is unpaid. */
 export function nextPayment(booking: BillableBooking, now: Date): { amountKes: number; dueDate: Date; late: boolean } | null {
-  const next = schedule(booking).find((c) => c.cost > (booking.amountPaid ?? 0))
+  const paid = netPaid(booking)
+  const next = schedule(booking).find((c) => c.cost > paid)
   if (!next || next.due === Infinity) return null
   const dueDate = next.due === -Infinity ? now : new Date(next.due)
   return { amountKes: owedBy(booking, dueDate > now ? dueDate : now), dueDate, late: nairobiDay(dueDate) < nairobiDay(now) }

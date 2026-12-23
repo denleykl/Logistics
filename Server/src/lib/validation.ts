@@ -125,22 +125,73 @@ export const recordAcceptanceSchema = z.object({
 export const swapSchema = z.object({ fleetItemId: id('Choose a machine.') })
 export const removeSchema = z.object({ reason: optionalText(500) })
 
+const optionalPastDate = z
+  .union([z.literal(''), z.null(), z.string()])
+  .optional()
+  .transform((value, ctx) => {
+    if (value === undefined || value === null || value === '') return undefined
+    const today = nairobiDay()
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      const date = parseNairobiDay(value)
+      if (!date) {
+        ctx.addIssue({ code: 'custom', message: 'Enter a valid date.' })
+        return z.NEVER
+      }
+      if (value > today) {
+        ctx.addIssue({ code: 'custom', message: 'This date cannot be in the future.' })
+        return z.NEVER
+      }
+      return value === today ? new Date() : date
+    }
+    const parsed = new Date(value)
+    if (Number.isNaN(parsed.getTime())) {
+      ctx.addIssue({ code: 'custom', message: 'Enter a valid date.' })
+      return z.NEVER
+    }
+    if (nairobiDay(parsed) > today) {
+      ctx.addIssue({ code: 'custom', message: 'This date cannot be in the future.' })
+      return z.NEVER
+    }
+    return parsed
+  })
+
 const cleanReference = (v: string) => v.replace(/\s/g, '').toUpperCase()
+const referenceCheck = (value: { method: 'MPESA_PAYBILL' | 'BANK_EFT_RTGS'; reference: string }, ctx: z.RefinementCtx) => {
+  const valid = value.method === 'MPESA_PAYBILL' ? /^[A-Z0-9]{10}$/ : /^[A-Z0-9/-]{5,40}$/
+  if (valid.test(value.reference)) return
+  ctx.addIssue({
+    code: 'custom',
+    path: ['reference'],
+    message: value.method === 'MPESA_PAYBILL' ? 'M-Pesa receipt codes have 10 letters and numbers, like SGH8K92LMN.' : 'Enter the bank reference as it appears on the statement.',
+  })
+}
+
 export const paymentSchema = z
   .object({
     method: z.enum(['MPESA_PAYBILL', 'BANK_EFT_RTGS'], { error: 'Choose M-Pesa or bank transfer.' }),
     reference: z.string({ error: 'Enter the receipt code.' }).transform(cleanReference),
     amountKes: kes('Amount', 1),
+    paidAt: optionalPastDate,
   })
-  .superRefine((value, ctx) => {
-    const valid = value.method === 'MPESA_PAYBILL' ? /^[A-Z0-9]{10}$/ : /^[A-Z0-9/-]{5,40}$/
-    if (valid.test(value.reference)) return
-    ctx.addIssue({
-      code: 'custom',
-      path: ['reference'],
-      message: value.method === 'MPESA_PAYBILL' ? 'M-Pesa receipt codes have 10 letters and numbers, like SGH8K92LMN.' : 'Enter the bank reference as it appears on the statement.',
-    })
+  .superRefine(referenceCheck)
+
+export const refundSchema = z
+  .object({
+    method: z.enum(['MPESA_PAYBILL', 'BANK_EFT_RTGS'], { error: 'Choose M-Pesa or bank transfer.' }),
+    reference: z.string({ error: 'Enter the refund reference.' }).transform(cleanReference),
+    amountKes: kes('Refund amount', 1),
+    refundedAt: optionalPastDate,
+    reason: reason('A reason'),
+    etimsCreditNoteRef: optionalText(80),
   })
+  .superRefine(referenceCheck)
+
+export const etimsSchema = z.object({
+  etimsInvoiceRef: z
+    .union([z.null(), z.string()])
+    .transform((v) => (v === null ? null : v.trim() || null))
+    .refine((v) => v === null || v.length <= 80, 'Keep this under 80 characters.'),
+})
 
 /** The same checks at delivery and at return, so the two can be compared. */
 const condition = {
@@ -193,6 +244,7 @@ export const resolveSchema = z.object({
   resolvedOn: pastDay,
   lessorFault: z.boolean({ error: 'Say whether this was our fault.' }),
   compensation: z.enum(['EXTEND_END_DATE', 'INVOICE_CREDIT']).default('EXTEND_END_DATE'),
+  etimsCreditNoteRef: optionalText(80),
 })
 
 export const replaceSchema = resolveSchema.extend({

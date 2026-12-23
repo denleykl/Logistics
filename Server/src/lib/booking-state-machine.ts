@@ -1,9 +1,9 @@
 import {
   Prisma, type AcceptanceChannel, type Booking, type BookingItem, type BookingItemStatus, type BookingStatus, type BreakdownCategory, type BreakdownLog, type ClientType, type FleetItem,
-  type PaymentMethod, type QuoteRevision, type SwappedUnit,
+  type PaymentMethod, type QuoteRevision, type Refund, type SwappedUnit,
 } from '@prisma/client'
 import { copy, rules } from '../settings'
-import { paidThrough } from './billing'
+import { netPaid, paidThrough } from './billing'
 import { approvalComplianceWarnings, assertComplianceCurrent } from './compliance'
 import { addDays, addMonths, DAY_MS, daysBetween, formatDate, nairobiDay } from './dates'
 import { deliveryLabel } from './delivery'
@@ -41,13 +41,17 @@ const DELIVERABLE_STATUSES: BookingStatus[] = ['PAID', 'ACTIVE', 'OVERDUE']
 
 type Tx = Prisma.TransactionClient
 export type ItemWithUnit = BookingItem & { fleetItem: FleetItem; breakdowns: BreakdownLog[]; swaps: (SwappedUnit & { fleetItem: FleetItem })[] }
-export type BookingWithItems = Booking & { items: ItemWithUnit[]; revisions: QuoteRevision[] }
+export type BookingWithItems = Booking & { items: ItemWithUnit[]; revisions: QuoteRevision[]; refunds: Refund[] }
 const itemDetails = {
   fleetItem: true,
   breakdowns: { orderBy: { reportedAt: 'asc' } },
   swaps: { orderBy: { onSiteTo: 'asc' }, include: { fleetItem: true } },
 } satisfies Prisma.BookingItemInclude
-export const withItems = { items: { include: itemDetails, orderBy: [{ position: 'asc' }, { id: 'asc' }] }, revisions: { orderBy: { number: 'asc' } } } satisfies Prisma.BookingInclude
+export const withItems = {
+  items: { include: itemDetails, orderBy: [{ position: 'asc' }, { id: 'asc' }] },
+  revisions: { orderBy: { number: 'asc' } },
+  refunds: { orderBy: { refundedAt: 'asc' } },
+} satisfies Prisma.BookingInclude
 
 const label = (status: BookingStatus | BookingItemStatus) => ((copy.labels.statuses as Partial<Record<string, string>>)[status] ?? status.replace('_', ' ')).toLowerCase()
 export const unitLabel = (unit: Pick<FleetItem, 'name' | 'registrationOrAssetCode'>) => `${unit.name} (${unit.registrationOrAssetCode})`
@@ -64,8 +68,9 @@ export async function loadBooking(tx: Tx, bookingId: string): Promise<BookingWit
   const breakdowns = await tx.breakdownLog.findMany({ where: ofItems, ...itemDetails.breakdowns })
   const swaps = await tx.swappedUnit.findMany({ where: ofItems, ...itemDetails.swaps })
   const revisions = await tx.quoteRevision.findMany({ where: { bookingId }, ...withItems.revisions })
+  const refunds = await tx.refund.findMany({ where: { bookingId }, ...withItems.refunds })
   const of = <T extends { bookingItemId: string }>(list: T[], id: string) => list.filter((entry) => entry.bookingItemId === id)
-  return { ...booking, revisions, items: booking.items.map((i) => ({ ...i, breakdowns: of(breakdowns, i.id), swaps: of(swaps, i.id) })) }
+  return { ...booking, revisions, refunds, items: booking.items.map((i) => ({ ...i, breakdowns: of(breakdowns, i.id), swaps: of(swaps, i.id) })) }
 }
 
 /** Locks the booking row so concurrent actions on it, or on any of its machines, run one after the other. */
@@ -370,7 +375,7 @@ export function removeMachine(bookingId: string, itemId: string, staffUserId: st
     const { data, metadata } = await outdate(tx, booking)
     if (booking.totalQuoteAmount !== null) Object.assign(data, totals(booking, rest))
     let status = booking.status
-    if (status === 'APPROVED' && booking.amountPaid && booking.amountPaid >= upfrontDue({ ...booking, items: rest })) {
+    if (status === 'APPROVED' && netPaid(booking) > 0 && netPaid(booking) >= upfrontDue({ ...booking, items: rest })) {
       // What the client has already paid covers the machines that are left.
       const last = await tx.payment.findFirst({ where: { bookingId }, orderBy: { createdAt: 'desc' }, select: { mpesaOrBankRef: true } })
       status = 'PAID'
@@ -434,7 +439,7 @@ export type PaymentOutcome = 'PARTIAL' | 'PAID' | 'INSTALMENT'
 export async function verifyPayment(
   bookingId: string,
   staffUserId: string,
-  input: { method: Exclude<PaymentMethod, 'OTHER'>; reference: string; amountKes: number },
+  input: { method: Exclude<PaymentMethod, 'OTHER'>; reference: string; amountKes: number; paidAt?: Date },
 ): Promise<{ booking: BookingWithItems; outcome: PaymentOutcome; due: number }> {
   try {
     return await prisma.$transaction(async (tx) => {
@@ -442,18 +447,20 @@ export async function verifyPayment(
       if (!PAYABLE_STATUSES.includes(booking.status)) {
         throw conflict(`${booking.referenceCode} is ${label(booking.status)}. Payments are recorded after approval.`, 'INVALID_TRANSITION')
       }
+      const paidAt = input.paidAt ?? new Date()
       await tx.payment.create({
-        data: { bookingId, method: input.method, mpesaOrBankRef: input.reference, amountKes: input.amountKes, verifiedById: staffUserId },
+        data: { bookingId, method: input.method, mpesaOrBankRef: input.reference, amountKes: input.amountKes, paidAt, verifiedById: staffUserId },
       })
       const amountPaid = (booking.amountPaid ?? 0) + input.amountKes
+      const net = netPaid({ amountPaid, refunds: booking.refunds })
       const due = upfrontDue(booking)
-      const covered = booking.status === 'APPROVED' && amountPaid >= due
+      const covered = booking.status === 'APPROVED' && net >= due
       const updated = await record(tx, booking, covered ? 'PAID' : booking.status, {
         action: 'PAYMENT_VERIFIED',
         staffUserId,
         tell: `We received ${formatKes(input.amountKes)}, receipt ${input.reference}.${covered ? ' The first payment is complete.' : ''}`,
-        data: { amountPaid, ...(covered ? { paymentReference: input.reference, paidAt: new Date() } : {}) },
-        metadata: { method: input.method, reference: input.reference, amountKes: input.amountKes, amountPaid, upfrontDue: due },
+        data: { amountPaid, ...(covered ? { paymentReference: input.reference, paidAt } : {}) },
+        metadata: { method: input.method, reference: input.reference, amountKes: input.amountKes, paidAt: paidAt.toISOString(), amountPaid, netPaid: net, upfrontDue: due },
       })
       return { booking: updated, outcome: covered ? 'PAID' : booking.status === 'APPROVED' ? 'PARTIAL' : 'INSTALMENT', due }
     })
@@ -461,6 +468,67 @@ export async function verifyPayment(
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
       const used = await prisma.payment.findUnique({ where: { mpesaOrBankRef: input.reference }, select: { booking: { select: { referenceCode: true } } } })
       throw conflict(`Receipt ${input.reference} has already been used${used ? ` on ${used.booking.referenceCode}` : ''}.`, 'DUPLICATE_PAYMENT')
+    }
+    throw error
+  }
+}
+
+/**
+ * Records a cash refund / reversal separate from verified payments.
+ * Refuses any amount above the net cash currently held on the booking.
+ */
+export async function recordRefund(
+  bookingId: string,
+  staffUserId: string,
+  input: { method: Exclude<PaymentMethod, 'OTHER'>; reference: string; amountKes: number; refundedAt?: Date; reason: string; etimsCreditNoteRef?: string },
+): Promise<BookingWithItems> {
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const booking = await lockBooking(tx, bookingId)
+      const [paidAgg, refundAgg] = [
+        await tx.payment.aggregate({ where: { bookingId }, _sum: { amountKes: true } }),
+        await tx.refund.aggregate({ where: { bookingId }, _sum: { amountKes: true } }),
+      ]
+      const netHeld = Math.max(0, (paidAgg._sum.amountKes ?? 0) - (refundAgg._sum.amountKes ?? 0))
+      if (input.amountKes > netHeld) {
+        throw badRequest(
+          `Refund cannot exceed net cash held (${formatKes(netHeld)}).`,
+          'REFUND_EXCEEDS_PAID',
+          { amountKes: `Cannot exceed ${formatKes(netHeld)} held on this booking.` },
+        )
+      }
+      const refundedAt = input.refundedAt ?? new Date()
+      await tx.refund.create({
+        data: {
+          bookingId,
+          method: input.method,
+          mpesaOrBankRef: input.reference,
+          amountKes: input.amountKes,
+          refundedAt,
+          reason: input.reason,
+          etimsCreditNoteRef: input.etimsCreditNoteRef ?? null,
+          recordedById: staffUserId,
+        },
+      })
+      return record(tx, booking, booking.status, {
+        action: 'REFUND_RECORDED',
+        staffUserId,
+        tell: `A refund of ${formatKes(input.amountKes)}, reference ${input.reference}, was recorded.`,
+        metadata: {
+          method: input.method,
+          reference: input.reference,
+          amountKes: input.amountKes,
+          refundedAt: refundedAt.toISOString(),
+          reason: input.reason,
+          ...(input.etimsCreditNoteRef ? { etimsCreditNoteRef: input.etimsCreditNoteRef } : {}),
+          netPaidAfter: netHeld - input.amountKes,
+        },
+      })
+    })
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+      const used = await prisma.refund.findUnique({ where: { mpesaOrBankRef: input.reference }, select: { booking: { select: { referenceCode: true } } } })
+      throw conflict(`Refund reference ${input.reference} has already been used${used ? ` on ${used.booking.referenceCode}` : ''}.`, 'DUPLICATE_REFUND', { reference: 'This refund reference has already been used.' })
     }
     throw error
   }
@@ -611,6 +679,7 @@ export interface Resolution {
   lessorFault: boolean
   /** How we make up for lost days. Ignored when the fault was not ours. */
   compensation: 'EXTEND_END_DATE' | 'INVOICE_CREDIT'
+  etimsCreditNoteRef?: string
   /** Set when another unit takes over instead of the broken one being repaired on site. */
   replacement?: { fleetItemId: string; endMeterReading: number; startMeterReading: number; condition: Condition; transportKes: number }
 }
@@ -639,6 +708,7 @@ export function resolveBreakdown(bookingId: string, itemId: string, staffUserId:
       where: { id: open.id },
       data: {
         resolvedAt, lessorFault, downtimeDays, daysAdded, creditKes,
+        etimsCreditNoteRef: creditKes > 0 ? (input.etimsCreditNoteRef ?? null) : null,
         transportKes: lessorFault ? 0 : (replacement?.transportKes ?? 0),
         resolutionAction: replacement ? 'UNIT_SWAPPED' : lessorFault ? input.compensation : 'NO_CREDIT',
       },
@@ -662,6 +732,7 @@ export function resolveBreakdown(bookingId: string, itemId: string, staffUserId:
       data: total ?? {},
       metadata: {
         breakdownId: log.id, lessorFault, downtimeDays, resolutionAction: log.resolutionAction, daysAdded, creditKes, transportKes: log.transportKes,
+        ...(log.etimsCreditNoteRef ? { etimsCreditNoteRef: log.etimsCreditNoteRef } : {}),
         ...(unit ? { replacement: unitLabel(unit), endMeterReading: replacement!.endMeterReading, startMeterReading: replacement!.startMeterReading } : {}),
         ...(change.endDate ? { previousEndDate: item.endDate?.toISOString() ?? null, endDate: change.endDate.toISOString() } : {}),
         ...(total ? { previousTotal: booking.totalQuoteAmount, total: total.totalQuoteAmount } : {}),
@@ -715,7 +786,7 @@ export function close(bookingId: string, staffUserId: string, to: 'REJECTED' | '
       action: to === 'REJECTED' ? 'BOOKING_REJECTED' : 'BOOKING_CANCELLED',
       staffUserId,
       data: { closureReason: reason },
-      metadata: { reason, releasedUnits: unitsOf(released), ...(booking.amountPaid ? { refundToReview: formatKes(booking.amountPaid) } : {}) },
+      metadata: { reason, releasedUnits: unitsOf(released), ...(netPaid(booking) > 0 ? { refundToReview: formatKes(netPaid(booking)) } : {}) },
     })
   })
 }

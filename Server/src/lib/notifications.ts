@@ -1,7 +1,7 @@
 import type { BookingStatus, BreakdownLog, FleetItem, Inquiry } from '@prisma/client'
 import { config } from '../config'
 import { brand, business, DEMO_NOTE, rules } from '../settings'
-import { nextPayment, owedBy } from './billing'
+import { netPaid, nextPayment, owedBy } from './billing'
 import { openBreakdown, unitLabel, type BookingWithItems, type ItemWithUnit, type PaymentOutcome } from './booking-state-machine'
 import type { ComplianceKind } from './compliance'
 import { formatDate, formatDateTime, nairobiDay, shortDate, shortDateTime } from './dates'
@@ -126,7 +126,7 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
   // As fixed in this booking's quote, whatever the rules say today.
   const delivery = deliveryOf(b)
   const vat = b.vatRate === null ? null : `VAT (${percent(b.vatRate)})`
-  const paid = b.amountPaid ?? 0
+  const paid = netPaid(b)
   const all = liveItems(b)
   const items = about ?? all
   const one = items.length === 1
@@ -479,7 +479,7 @@ export function staffMessage(event: StaffEvent, b: BookingWithItems, items: Item
       rows: [
         ...items.map((i): Row => ['Machine', unitLabel(i.fleetItem)]),
         ['Upfront due', formatKes(upfrontDue(b))],
-        ['Paid so far', formatKes(b.amountPaid ?? 0)],
+        ['Paid so far', formatKes(netPaid(b))],
         ...people,
       ],
       action: { label: 'Open in the dashboard', url },

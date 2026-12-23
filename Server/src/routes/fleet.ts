@@ -59,6 +59,7 @@ router.patch('/:id', async (req, res) => {
   const data = updateFleetSchema.parse(req.body ?? {})
   const item = await prisma
     .$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "FleetItem" WHERE "id" = ${id} FOR UPDATE`
       const before = await tx.fleetItem.findUnique({ where: { id } })
       if (!before) throw notFound('Unit')
       const resetAlerts: Prisma.FleetItemUpdateInput = {

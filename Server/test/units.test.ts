@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { nextPayment, owedBy, paidThrough, type BillableBooking, type BillableItem } from '../src/lib/billing'
+import { balanceSummary, netPaid, nextPayment, owedBy, paidThrough, totalRefunded, type BillableBooking, type BillableItem } from '../src/lib/billing'
 import { addMonths, daysBetween, nairobiDay, parseNairobiDay } from '../src/lib/dates'
 import { normalizeKenyanPhone } from '../src/lib/phone'
 import { calculateQuote, upfrontDue } from '../src/lib/pricing'
@@ -67,6 +67,32 @@ test('receipts cover the oldest month due, across machines that started on diffe
   assert.deepEqual(through(booking(total, odd, VAT)), ['a 7 2027-08-31', 'b 5 2027-06-30'])
   assert.equal(nextPayment(booking(total, odd, VAT), new Date()), null)
   assert.equal(paidThrough(booking(total - 1, odd, VAT), odd[0]).months, 6)
+})
+
+test('refunds reduce net paid totals, overpayments, and remaining balances without changing FIFO allocation', () => {
+  const item = (id: string, start: string | null, over: Partial<BillableItem> = {}): BillableItem => ({
+    id, monthlyRateSnapshot: 300_000, durationMonths: 3, mobilizationFee: 10_000, removedAt: null, returnedAt: null, breakdowns: [],
+    activatedAt: start ? parseNairobiDay(start) : null, ...over,
+  })
+  const early = item('a', '2027-01-05')
+  const later = item('b', '2027-01-20')
+
+  const overpaid = { totalQuoteAmount: 1_820_000, amountPaid: 2_000_000, refunds: [{ amountKes: 100_000 }] }
+  assert.equal(totalRefunded(overpaid), 100_000)
+  assert.equal(netPaid(overpaid), 1_900_000)
+  assert.deepEqual(balanceSummary(overpaid), { grossPaid: 2_000_000, refunded: 100_000, netPaid: 1_900_000, remaining: 0, overpayment: 80_000 })
+
+  const partiallyRefunded = { totalQuoteAmount: 1_820_000, amountPaid: 1_220_000, refunds: [{ amountKes: 300_000 }] }
+  assert.deepEqual(balanceSummary(partiallyRefunded), { grossPaid: 1_220_000, refunded: 300_000, netPaid: 920_000, remaining: 900_000, overpayment: 0 })
+
+  const b: BillableBooking = { amountPaid: 1_220_000, refunds: [{ amountKes: 300_000 }], items: [early, later], vatRate: null }
+  // Net paid = 920,000 covers month 1 of both (620,000) and month 2 of early (300,000), leaving later at month 1.
+  assert.deepEqual(
+    b.items.map((i) => { const { months, date } = paidThrough(b, i); return `${i.id} ${months} ${date ? nairobiDay(date) : '-'}` }),
+    ['a 2 2027-03-05', 'b 1 2027-02-20'],
+  )
+  assert.equal(owedBy(b, parseNairobiDay('2027-02-20')!), 300_000)
+  assert.deepEqual([nextPayment(b, parseNairobiDay('2027-02-01')!)].map((n) => [n!.amountKes, nairobiDay(n!.dueDate)]), [[300_000, '2027-02-20']])
 })
 
 test('lost days are calendar days in Nairobi', () => {

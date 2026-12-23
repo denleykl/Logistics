@@ -268,6 +268,18 @@ interface BookingItemBase {
 export interface BreakdownLog extends Breakdown {
   lessorFault: boolean
   notes: string
+  etimsCreditNoteRef?: string | null
+}
+export interface RefundEntry {
+  id: string
+  method: string
+  mpesaOrBankRef: string
+  amountKes: number
+  refundedAt: string
+  reason: string
+  etimsCreditNoteRef: string | null
+  createdAt: string
+  recordedBy: { name: string }
 }
 export interface BookingRow {
   id: string
@@ -279,6 +291,8 @@ export interface BookingRow {
   holdExpiresAt: string | null
   totalQuoteAmount: number | null
   amountPaid: number | null
+  totalRefunded?: number
+  netPaid?: number
   createdAt: string
   /** Still QUOTED, and the client has said yes to the newest version. */
   quoteAccepted: boolean
@@ -357,7 +371,11 @@ export interface BookingDetail extends Omit<BookingRow, 'items'> {
   termsVersion: string | null
   staffNotes: string | null
   closureReason: string | null
-  payments: { id: string; method: string; mpesaOrBankRef: string; amountKes: number; createdAt: string; verifiedBy: { name: string } | null }[]
+  etimsInvoiceRef: string | null
+  payments: { id: string; method: string; mpesaOrBankRef: string; amountKes: number; paidAt: string; createdAt: string; verifiedBy: { name: string } | null }[]
+  refunds: RefundEntry[]
+  totalRefunded: number
+  netPaid: number
   auditLogs: AuditEntry[]
   upfrontDue: number
   adjustments: { credits: number; replacementTransport: number }

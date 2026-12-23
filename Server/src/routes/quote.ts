@@ -1,7 +1,7 @@
 import { Router, type Request } from 'express'
 import { rateLimit } from 'express-rate-limit'
 import { acceptedAgreement, liveAgreement } from '../lib/agreements'
-import { nextPayment, paidThrough } from '../lib/billing'
+import { netPaid, nextPayment, paidThrough } from '../lib/billing'
 import { acceptQuote, declineQuote, isLate, loadBooking, LOCKING_ITEM_STATUSES, PAYABLE_STATUSES, withItems } from '../lib/booking-state-machine'
 import { deliveryLabel, deliveryOf, quotedLabel } from '../lib/delivery'
 import { conflict, HttpError, notFound } from '../lib/errors'
@@ -167,9 +167,9 @@ router.get('/:referenceCode', lookupLimiter, async (req, res) => {
     hasKraPin: b.kraPin !== null,
     smsUpdates: b.clientPhone !== null && isKenyan(b.clientPhone),
     quote: b.totalQuoteAmount === null ? null : { rental, mobilization, ...adjustments(items), vatRate: b.vatRate, vatAmount: b.vatAmount, total: b.totalQuoteAmount, upfrontDue: upfrontDue(b) },
-    amountPaid: b.amountPaid ?? 0,
+    amountPaid: netPaid(b),
     nextPayment: b.status === 'ACTIVE' || b.status === 'OVERDUE' ? nextPayment(b, now) : null,
-    payments: b.payments.map((p) => ({ reference: p.mpesaOrBankRef, amountKes: p.amountKes, date: p.createdAt })),
+    payments: b.payments.map((p) => ({ reference: p.mpesaOrBankRef, amountKes: p.amountKes, date: p.paidAt })),
     paymentInstructions: payable ? paymentInstructions(b.referenceCode) : null,
     delivery,
     termsVersion: b.termsVersion,
