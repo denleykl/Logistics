@@ -61,7 +61,11 @@ router.patch('/:id', async (req, res) => {
     .$transaction(async (tx) => {
       const before = await tx.fleetItem.findUnique({ where: { id } })
       if (!before) throw notFound('Unit')
-      const after = await tx.fleetItem.update({ where: { id }, data })
+      const resetAlerts: Prisma.FleetItemUpdateInput = {
+        ...(data.insuranceExpiry !== undefined && (data.insuranceExpiry?.getTime() ?? null) !== (before.insuranceExpiry?.getTime() ?? null) ? { insuranceExpiryAlertSentAt: null } : {}),
+        ...(data.inspectionExpiry !== undefined && (data.inspectionExpiry?.getTime() ?? null) !== (before.inspectionExpiry?.getTime() ?? null) ? { ntsaExpiryAlertSentAt: null } : {}),
+      }
+      const after = await tx.fleetItem.update({ where: { id }, data: { ...data, ...resetAlerts } })
       const changes: Record<string, Prisma.InputJsonValue> = {}
       for (const key of Object.keys(data) as (keyof typeof data)[]) {
         const [from, to] = [JSON.stringify(before[key] ?? null), JSON.stringify(after[key] ?? null)]
@@ -84,10 +88,15 @@ router.post('/:id/blacklist', async (req, res) => {
     await tx.$queryRaw`SELECT "id" FROM "FleetItem" WHERE "id" = ${id} FOR UPDATE`
     const unit = await tx.fleetItem.findUnique({ where: { id } })
     if (!unit) throw notFound('Unit')
+    if (unit.isBlacklisted) throw conflict(`${unit.name} is already off the catalog.`, 'ALREADY_BLACKLISTED')
     const holder = await tx.bookingItem.findFirst({ where: { fleetItemId: id, itemStatus: { in: LOCKING_ITEM_STATUSES } }, select: { booking: { select: { referenceCode: true } } } })
     if (holder) throw conflict(`${unit.name} is held by ${holder.booking.referenceCode}. Cancel or complete that booking first.`, 'UNIT_LOCKED')
+    const now = new Date()
+    await tx.fleetOutage.create({
+      data: { fleetItemId: id, reason, source: 'MANUAL_BLACKLIST', startedAt: now, createdById: staffOf(res).id },
+    })
     await tx.auditLog.create({ data: { fleetItemId: id, staffUserId: staffOf(res).id, action: 'UNIT_BLACKLISTED', metadata: { reason } } })
-    return tx.fleetItem.update({ where: { id }, data: { isBlacklisted: true, blacklistReason: reason, blacklistedAt: new Date() } })
+    return tx.fleetItem.update({ where: { id }, data: { isBlacklisted: true, blacklistReason: reason, blacklistedAt: now } })
   })
   res.json(item)
 })
@@ -95,9 +104,12 @@ router.post('/:id/blacklist', async (req, res) => {
 router.post('/:id/clear', async (req, res) => {
   const id = String(req.params.id)
   const item = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "FleetItem" WHERE "id" = ${id} FOR UPDATE`
     const unit = await tx.fleetItem.findUnique({ where: { id } })
     if (!unit) throw notFound('Unit')
     if (unit.monthlyRateKes <= 0) throw conflict('Set a monthly rate before returning this unit to the catalog.', 'RATE_MISSING')
+    const now = new Date()
+    await tx.fleetOutage.updateMany({ where: { fleetItemId: id, endedAt: null }, data: { endedAt: now, resolvedById: staffOf(res).id } })
     await tx.auditLog.create({ data: { fleetItemId: id, staffUserId: staffOf(res).id, action: 'UNIT_CLEARED', metadata: { previousReason: unit.blacklistReason } } })
     return tx.fleetItem.update({ where: { id }, data: { isBlacklisted: false, blacklistReason: null, blacklistedAt: null } })
   })

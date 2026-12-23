@@ -7,7 +7,7 @@
  */
 export const rules = {
   /** The agreement new clients accept: a file in agreements/. The first start with a new name locks its wording for good. */
-  liveAgreement: 'DL-2026.2',
+  liveAgreement: 'DL-2026.3',
 
   // ---- Fixed on each booking when its official quote is sent. Changing these never touches an existing quote. ----
 

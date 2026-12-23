@@ -33,6 +33,7 @@ const ACTIONS: Record<string, string> = {
   LEASE_ACTIVATED: 'Handover recorded, lease started',
   LEASE_COMPLETED: 'Lease completed',
   LEASE_OVERDUE: 'Flagged overdue',
+  HOLD_EXPIRED_ALERTED: 'Expired payment hold alert sent',
   BOOKING_REJECTED: 'Request rejected',
   BOOKING_CANCELLED: 'Booking cancelled',
   UNIT_BLACKLISTED: 'Unit sent to maintenance',
@@ -49,6 +50,7 @@ const MESSAGES: Record<string, string> = {
   PAID: 'Payment receipt',
   ACTIVE: 'Lease-start notice',
   EXPIRY_REMINDER: 'Lease-end reminder',
+  HOLD_EXPIRED: 'Expired hold alert to staff',
   LEASE_OVERDUE: 'Overdue alert to staff',
   PAYMENT_REMINDER: 'Payment reminder',
   PAYMENT_LATE: 'Late payment alert to staff',
@@ -97,6 +99,7 @@ export default function BookingDrawer({ id, onClose, onOpen, onChange }: Props) 
   const [error, setError] = useState('')
   /** A detour from the normal next step. */
   const [detour, setDetour] = useState<'closing' | 'revising' | null>(null)
+  const [approvalWarnings, setApprovalWarnings] = useState<string[]>([])
 
   const load = useCallback(async () => {
     try {
@@ -146,6 +149,12 @@ export default function BookingDrawer({ id, onClose, onOpen, onChange }: Props) 
     <Dialog variant="drawer" title={b.referenceCode} badge={<StatusPill status={b.status} />} description={<ClientStrip booking={b} />} onClose={onClose}>
       <div className="space-y-5">
         {error && <Notice tone="error">{error}</Notice>}
+        {approvalWarnings.length > 0 && ['APPROVED', 'PAID'].includes(b.status) && (
+          <Notice tone="warning">
+            <p className="font-semibold">Paperwork warning on approval:</p>
+            <ul className="mt-1 list-disc pl-5">{approvalWarnings.map((w) => <li key={w}>{w}</li>)}</ul>
+          </Notice>
+        )}
         {b.closureReason && <Notice>{b.declinedByClientAt ? 'The client declined the quote' : 'Reason given to the client'}: {b.closureReason}</Notice>}
 
         {b.nextStatuses.length === 0 ? rows : (
@@ -153,7 +162,7 @@ export default function BookingDrawer({ id, onClose, onOpen, onChange }: Props) 
           <div key={`${detour}-${step}`} ref={bringIntoView} className="-mx-5 -mt-6 border-b border-line bg-paper px-5 pt-4 pb-5 sm:-mx-8 sm:-mt-7 sm:px-8">
             {detour === 'closing' && closeKind ? <CloseForm booking={b} onDone={refresh} kind={closeKind} secondary={link('Keep this booking', () => setDetour(null))} />
               : b.status === 'PENDING_REVIEW' ? <QuoteForm {...form} />
-              : b.status === 'QUOTED' ? (b.changedSinceQuote ? <QuoteForm {...form} /> : detour === 'revising' ? <QuoteForm {...form} secondary={link('Keep the quote as it is', () => setDetour(null))} /> : <AnswerForm {...form} onRevise={() => setDetour('revising')} />)
+              : b.status === 'QUOTED' ? (b.changedSinceQuote ? <QuoteForm {...form} /> : detour === 'revising' ? <QuoteForm {...form} secondary={link('Keep the quote as it is', () => setDetour(null))} /> : <AnswerForm {...form} onRevise={() => setDetour('revising')} onApproved={setApprovalWarnings} />)
               : b.status === 'APPROVED' ? <>{rows}<div className="mt-1 border-t border-line pt-4"><PaymentForm {...form} /></div></>
               : <FieldWork {...form} />}
           </div>

@@ -4,6 +4,7 @@ import {
 } from '@prisma/client'
 import { copy, rules } from '../settings'
 import { paidThrough } from './billing'
+import { approvalComplianceWarnings, assertComplianceCurrent } from './compliance'
 import { addDays, addMonths, DAY_MS, daysBetween, formatDate, nairobiDay } from './dates'
 import { deliveryLabel } from './delivery'
 import { badRequest, conflict, notFound } from './errors'
@@ -409,15 +410,18 @@ export function approve(bookingId: string, staffUserId: string) {
       const advice = items.length > problems.length ? ' Swap or remove it to approve the rest.' : ''
       throw conflict(problems.map((p) => p.text).join(' ') + advice, problems[0].code)
     }
+    const locked = new Map(units.map((u) => [u.id, u]))
     const now = new Date()
     const holdExpiresAt = new Date(now.getTime() + rules.holdHours * 60 * 60 * 1000)
+    const warnings = approvalComplianceWarnings(items.map((i) => ({ fleetItem: locked.get(i.fleetItemId) ?? i.fleetItem, startDate: i.startDate, durationMonths: i.durationMonths })), now)
     await tx.bookingItem.updateMany({ where: { id: { in: items.map((i) => i.id) } }, data: { itemStatus: 'RESERVED' } })
-    return record(tx, booking, 'APPROVED', {
+    const updated = await record(tx, booking, 'APPROVED', {
       action: 'ASSET_LOCKED',
       staffUserId,
-      data: { approvedAt: now, holdExpiresAt },
-      metadata: { units: unitsOf(items), holdExpiresAt: holdExpiresAt.toISOString() },
+      data: { approvedAt: now, holdExpiresAt, holdExpiryAlertSentAt: null },
+      metadata: { units: unitsOf(items), holdExpiresAt: holdExpiresAt.toISOString(), ...(warnings.length ? { complianceWarnings: warnings } : {}) },
     })
+    return { booking: updated, warnings }
   })
 }
 
@@ -475,8 +479,9 @@ export function handOver(bookingId: string, itemId: string, staffUserId: string,
     const item = itemOf(booking, itemId)
     if (item.itemStatus !== 'RESERVED') throw conflict(`${unitLabel(item.fleetItem)} is already ${label(item.itemStatus)}.`, 'INVALID_TRANSITION')
     const [unit] = await lockUnits(tx, [item.fleetItemId])
-    assertMeterNotBackwards('startMeterReading', input.startMeterReading, unit.currentMeterReading, 'last recorded reading')
     const activatedAt = new Date()
+    assertComplianceCurrent(unit, activatedAt, 'handed over')
+    assertMeterNotBackwards('startMeterReading', input.startMeterReading, unit.currentMeterReading, 'last recorded reading')
     const endDate = addMonths(activatedAt, item.durationMonths)
     await tx.fleetItem.update({ where: { id: unit.id }, data: { currentMeterReading: input.startMeterReading } })
     await tx.bookingItem.update({
@@ -530,6 +535,9 @@ export function takeBack(bookingId: string, itemId: string, staffUserId: string,
       },
     })
     if (input.blacklistReason) {
+      await tx.fleetOutage.create({
+        data: { fleetItemId: item.fleetItemId, reason: input.blacklistReason, source: 'RETURN_MAINTENANCE', startedAt: now, createdById: staffUserId, bookingId },
+      })
       await tx.auditLog.create({
         data: { bookingId, fleetItemId: item.fleetItemId, staffUserId, action: 'UNIT_BLACKLISTED', metadata: { unit: unitLabel(item.fleetItem), reason: input.blacklistReason } },
       })
@@ -672,10 +680,12 @@ async function replaceUnit(tx: Tx, booking: BookingWithItems, item: ItemWithUnit
   if (liveItems(booking).some((i) => i.fleetItemId === unit.id && LOCKING_ITEM_STATUSES.includes(i.itemStatus))) throw conflict('That machine is already on this booking.', 'ALREADY_LISTED')
   const problem = whyUnavailable(unit, (await holdersOf(tx, [unit.id], booking.id)).get(unit.id))
   if (problem) throw conflict(problem.text, problem.code)
+  assertComplianceCurrent(unit, new Date(), 'dispatched as a replacement')
   assertMeterNotBackwards('endMeterReading', input.endMeterReading, item.startMeterReading, 'handover reading')
   assertMeterNotBackwards('startMeterReading', input.startMeterReading, unit.currentMeterReading, 'last recorded reading')
 
   const onSiteTo = log.resolvedAt!
+  const now = new Date()
   await tx.swappedUnit.create({
     data: {
       bookingItemId: item.id, fleetItemId: item.fleetItemId, breakdownId: log.id, onSiteTo,
@@ -684,8 +694,11 @@ async function replaceUnit(tx: Tx, booking: BookingWithItems, item: ItemWithUnit
       dispatchCondition: item.dispatchCondition ?? undefined,
     },
   })
-  await tx.fleetItem.update({ where: { id: item.fleetItemId }, data: { currentMeterReading: input.endMeterReading, isBlacklisted: true, blacklistReason: log.notes, blacklistedAt: new Date() } })
+  await tx.fleetItem.update({ where: { id: item.fleetItemId }, data: { currentMeterReading: input.endMeterReading, isBlacklisted: true, blacklistReason: log.notes, blacklistedAt: now } })
   await tx.fleetItem.update({ where: { id: unit.id }, data: { currentMeterReading: input.startMeterReading } })
+  await tx.fleetOutage.create({
+    data: { fleetItemId: item.fleetItemId, reason: log.notes, source: 'BREAKDOWN_SWAP', startedAt: now, createdById: staffUserId, bookingId: booking.id, breakdownLogId: log.id },
+  })
   await tx.auditLog.create({ data: { bookingId: booking.id, fleetItemId: item.fleetItemId, staffUserId, action: 'UNIT_BLACKLISTED', metadata: { unit: unitLabel(item.fleetItem), reason: log.notes } } })
   return unit
 }

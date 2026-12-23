@@ -39,7 +39,11 @@ function everyText(b: typeof booking = booking): [name: string, sms: string][] {
       client('BREAKDOWN_RESOLVED', { items, breakdown: closed(over) }),
       client('UNIT_REPLACED', { items: [{ ...items[0], swaps: [{ breakdownId: 'l', fleetItem: { ...unit, registrationOrAssetCode: 'KHMA 777F' } }] }], breakdown: closed(over) }),
     ]),
-    ...['NEW_REQUEST', 'PAYMENT_LATE', 'LEASE_OVERDUE'].map(staff),
+    ...['NEW_REQUEST', 'HOLD_EXPIRED', 'PAYMENT_LATE', 'LEASE_OVERDUE'].map(staff),
+    ['staff insurance expired', n.complianceExpiryMessage({ id: 'u', ...unit }, 'INSURANCE', at('2026-09-10'), at('2026-09-20')).sms!],
+    ['staff insurance expiring', n.complianceExpiryMessage({ id: 'u', ...unit }, 'INSURANCE', at('2026-09-28'), at('2026-09-20')).sms!],
+    ['staff ntsa expired', n.complianceExpiryMessage({ id: 'u', ...unit }, 'NTSA', at('2026-09-10'), at('2026-09-20')).sms!],
+    ['staff ntsa expiring', n.complianceExpiryMessage({ id: 'u', ...unit }, 'NTSA', at('2026-09-28'), at('2026-09-20')).sms!],
     ['staff callback', n.inquiryMessage({ name: 'Christopher Wamalwa Simiyu wa Highlands Roads and Civil Works Limited, Nakuru branch', phone: '+254712345678', message: 'x' }).sms!],
   ]
 }

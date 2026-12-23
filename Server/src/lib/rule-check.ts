@@ -10,6 +10,7 @@ const STATED: { says: RegExp; holds: (found: string, rules: Rules) => boolean; r
   { says: /(\d+)-hour engine/, holds: (found, r) => Number(found) === r.serviceIntervalHours, rule: (r) => `serviceIntervalHours is ${r.serviceIntervalHours}` },
   { says: /one (thirtieth) of/, holds: (_, r) => r.breakdownCreditDivisor === 30, rule: (r) => `breakdownCreditDivisor is ${r.breakdownCreditDivisor}` },
   { says: /Transport (to and from) the site/, holds: (_, r) => r.deliveryBasis === 'ROUND_TRIP', rule: (r) => `deliveryBasis is ${r.deliveryBasis}` },
+  { says: /(One-way delivery) to the site/i, holds: (_, r) => r.deliveryBasis === 'ONE_WAY', rule: (r) => `deliveryBasis is ${r.deliveryBasis}` },
 ]
 
 /**

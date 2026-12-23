@@ -87,3 +87,15 @@ test('a rule that the live agreement contradicts is pointed out, with its clause
   assert.equal(about('DL-2026.2', { breakdownCreditDivisor: 26 }), '', 'the live agreement does not mention it')
   assert.match(about('DL-2026.3', { breakdownCreditDivisor: 26 }), /clause 5\.3 /)
 })
+
+test('the active content agreement aligns cleanly with content/rules.ts', async () => {
+  const { disagreements } = await import('../src/lib/rule-check')
+  const { readAgreementFiles } = await import('../src/lib/agreement-files')
+  const { rules: writtenRules } = await import('../content/rules')
+  assert.equal(writtenRules.liveAgreement, 'DL-2026.3')
+  assert.equal(writtenRules.deliveryBasis, 'ONE_WAY')
+  const files = readAgreementFiles(join(__dirname, '../content/agreements'))
+  const live = files.find((f) => f.version === 'DL-2026.3')!.file!.terms
+  assert.deepEqual(disagreements(live, { ...settings.rules, ...writtenRules } as typeof settings.rules), [])
+  assert.match(disagreements(live, { ...settings.rules, ...writtenRules, deliveryBasis: 'ROUND_TRIP' } as typeof settings.rules).join('\n'), /^DL-2026\.3 clause 8\.1 says "One-way delivery to the site"/)
+})

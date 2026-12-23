@@ -130,9 +130,9 @@ router.post('/:id/acceptance', async (req, res) => {
 })
 
 router.post('/:id/approve', async (req, res) => {
-  const booking = await approve(idOf(req), staffOf(res).id)
+  const { booking, warnings } = await approve(idOf(req), staffOf(res).id)
   inBackground(notifyClient('APPROVED', booking))
-  res.json(booking)
+  res.json({ ...booking, warnings })
 })
 
 router.post('/:id/payments', requireRole('ADMIN', 'FINANCE'), async (req, res) => {

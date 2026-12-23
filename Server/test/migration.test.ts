@@ -193,3 +193,23 @@ test('a new database gets no legacy schema', async () => {
   assert.deepEqual(await query(`SELECT nspname FROM pg_namespace WHERE nspname = 'legacy_freight'`), [])
   assert.deepEqual(await query('SELECT version FROM "AgreementVersion"'), [], 'nor agreements nobody has accepted')
 })
+
+test('phase 1 migration adds alert columns, RLS, partial index, and backfills blacklisted units', async () => {
+  await resetDatabase()
+  await migrate(0, 10)
+  await query(`
+    INSERT INTO "FleetItem" (id, name, category, "registrationOrAssetCode", "monthlyRateKes", "isBlacklisted", "blacklistReason", "blacklistedAt", "updatedAt")
+    VALUES
+      ('u-blk', 'Blacklisted Unit', 'EARTHMOVING', 'KAA 111A', 500000, true, 'Engine overhaul', '2026-12-01T09:00:00Z', now()),
+      ('u-ok', 'Active Unit', 'EARTHMOVING', 'KAA 222B', 500000, false, NULL, NULL, now());
+  `)
+  await migrate(10, 11)
+  const outages = await query<{ fleetItemId: string; reason: string; source: string; endedAt: Date | null }>('SELECT "fleetItemId", reason, source, "endedAt" FROM "FleetOutage"')
+  assert.deepEqual(outages, [{ fleetItemId: 'u-blk', reason: 'Engine overhaul', source: 'MANUAL_BLACKLIST', endedAt: null }])
+  await assert.rejects(
+    query(`INSERT INTO "FleetOutage" (id, "fleetItemId", reason, source) VALUES ('dup', 'u-blk', 'Second', 'MANUAL_BLACKLIST')`),
+    /FleetOutage_one_open_per_fleet_item/,
+  )
+  const rls = await query<{ relrowsecurity: boolean }>(`SELECT relrowsecurity FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relname = 'FleetOutage'`)
+  assert.deepEqual(rls, [{ relrowsecurity: true }])
+})

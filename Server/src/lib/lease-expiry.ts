@@ -2,9 +2,10 @@ import type { BookingStatus } from '@prisma/client'
 import { config } from '../config'
 import { rules } from '../settings'
 import { paidThrough } from './billing'
-import { backfillPaidThrough, isOnHold, markOverdue, withItems, type BookingWithItems, type ItemWithUnit } from './booking-state-machine'
-import { addDays } from './dates'
-import { notifyClient, notifyStaff } from './notifications'
+import { backfillPaidThrough, isOnHold, markOverdue, unitLabel, withItems, type BookingWithItems, type ItemWithUnit } from './booking-state-machine'
+import { COMPLIANCE_ALERT_DAYS, isExpiringWithinWindow, type ComplianceKind } from './compliance'
+import { addDays, nairobiDay } from './dates'
+import { notifyClient, notifyComplianceExpiry, notifyStaff } from './notifications'
 import { prisma } from './prisma'
 
 let running = false
@@ -77,6 +78,67 @@ export async function runLeaseExpirySweep(): Promise<{ reminded: number; overdue
     }
     for (const { booking, items } of await unsent('paymentLateAlertSentAt', 'paidThroughDate', { lte: now })) {
       if (await sendOnce('paymentLateAlertSentAt', items, now, () => notifyStaff('PAYMENT_LATE', booking, items))) result.alerted++
+    }
+
+    // Expired payment holds: alert only (never auto-cancel; finance may not have logged the receipt yet).
+    const expiredHolds = await prisma.booking.findMany({
+      where: { status: 'APPROVED', holdExpiresAt: { lt: now }, holdExpiryAlertSentAt: null },
+      include: withItems,
+    })
+    for (const booking of expiredHolds) {
+      const claim = await prisma.booking.updateMany({
+        where: { id: booking.id, status: 'APPROVED', holdExpiresAt: { lt: now }, holdExpiryAlertSentAt: null },
+        data: { holdExpiryAlertSentAt: now },
+      })
+      if (claim.count === 0) continue
+      if (await notifyStaff('HOLD_EXPIRED', booking)) {
+        await prisma.auditLog.create({
+          data: {
+            bookingId: booking.id,
+            action: 'HOLD_EXPIRED_ALERTED',
+            previousStatus: 'APPROVED',
+            newStatus: 'APPROVED',
+            metadata: { automated: true, holdExpiresAt: booking.holdExpiresAt?.toISOString() ?? null },
+          },
+        })
+        result.alerted++
+      } else {
+        await prisma.booking.updateMany({ where: { id: booking.id, holdExpiryAlertSentAt: now }, data: { holdExpiryAlertSentAt: null } })
+      }
+    }
+
+    // 14-day insurance & NTSA expiry alerts for active fleet units.
+    const cutoff = addDays(now, COMPLIANCE_ALERT_DAYS + 1)
+    const checks: { kind: ComplianceKind; expiryField: 'insuranceExpiry' | 'inspectionExpiry'; alertField: 'insuranceExpiryAlertSentAt' | 'ntsaExpiryAlertSentAt'; action: string }[] = [
+      { kind: 'INSURANCE', expiryField: 'insuranceExpiry', alertField: 'insuranceExpiryAlertSentAt', action: 'INSURANCE_EXPIRY_ALERTED' },
+      { kind: 'NTSA', expiryField: 'inspectionExpiry', alertField: 'ntsaExpiryAlertSentAt', action: 'NTSA_EXPIRY_ALERTED' },
+    ]
+    for (const { kind, expiryField, alertField, action } of checks) {
+      const units = await prisma.fleetItem.findMany({
+        where: { isBlacklisted: false, [expiryField]: { not: null, lte: cutoff }, [alertField]: null },
+        select: { id: true, name: true, registrationOrAssetCode: true, insuranceExpiry: true, inspectionExpiry: true },
+      })
+      for (const unit of units) {
+        const expiry = unit[expiryField]
+        if (!isExpiringWithinWindow(expiry, now) || !expiry) continue
+        const claim = await prisma.fleetItem.updateMany({
+          where: { id: unit.id, isBlacklisted: false, [alertField]: null },
+          data: { [alertField]: now },
+        })
+        if (claim.count === 0) continue
+        if (await notifyComplianceExpiry(unit, kind, expiry, now)) {
+          await prisma.auditLog.create({
+            data: {
+              fleetItemId: unit.id,
+              action,
+              metadata: { automated: true, unit: unitLabel(unit), expiryDate: expiry.toISOString(), expired: nairobiDay(expiry) < nairobiDay(now) },
+            },
+          })
+          result.alerted++
+        } else {
+          await prisma.fleetItem.updateMany({ where: { id: unit.id, [alertField]: now }, data: { [alertField]: null } })
+        }
+      }
     }
     return result
   } finally {

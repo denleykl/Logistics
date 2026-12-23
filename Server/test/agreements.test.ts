@@ -108,8 +108,12 @@ test('the real server process refuses to start, and says why', async () => {
 })
 
 test('the agreements in content/agreements can all be read', async () => {
-  const { readAgreementFiles } = await import('../src/lib/agreement-files')
+  const { readAgreementFiles, hashOf } = await import('../src/lib/agreement-files')
   const files = readAgreementFiles(join(__dirname, '../content/agreements'))
   assert.ok(files.length)
   assert.deepEqual(files.filter((f) => f.problem), [])
+  // DL-2026.2 is locked in production DB and must never be modified.
+  const locked = files.find((f) => f.version === 'DL-2026.2')?.file?.terms
+  assert.ok(locked)
+  assert.equal(hashOf(locked), '03706a01b2d70688a590cd8b6c4afed57df7cb1de2cd21dba8d8b64def7fe6b1')
 })

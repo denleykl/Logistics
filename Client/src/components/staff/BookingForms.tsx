@@ -7,7 +7,7 @@ import Notice from '@/components/ui/Notice'
 import { BREAKDOWNS, capitalise, CLIENT_TYPES, date, dateTime, days, daysBetween, isoDay, kes, meter, months, percent } from '@/lib/format'
 import { previewQuote } from '@/lib/pricing'
 import { staffSend } from '@/lib/request'
-import type { BookingDetail, BookingItem, BreakdownCategory, ClientType, Condition, MeterUnit, StaffRevision } from '@/lib/types'
+import type { BookingDetail, BookingItem, BreakdownCategory, ClientType, Condition, MeterUnit, StaffRevision, ApprovalResult } from '@/lib/types'
 import MachineRow from './MachineRow'
 import { useSession } from './StaffShell'
 import { parseNumber, useAction } from './useAction'
@@ -182,6 +182,7 @@ export function QuoteForm({ booking: b, now, onOpen, onDone, secondary }: Primar
 
 interface AnswerProps extends PrimaryProps, RowsProps {
   onRevise: () => void
+  onApproved?: (warnings: string[]) => void
 }
 
 /** The quote is out. The client answers on their own page, or staff write down what they said. */
@@ -239,16 +240,36 @@ export function acceptanceText({ acceptedAt, acceptedVia, acceptedBy, acceptance
   return `Accepted ${VIA[acceptedVia]} on ${dateTime(acceptedAt)}${acceptedBy ? `, recorded by ${acceptedBy.name}` : ''}${acceptanceNote ? `: ${acceptanceNote}` : ''}.${acceptanceEndedAt ? ` No longer counts since ${dateTime(acceptanceEndedAt)}, when the quote changed.` : ''}`
 }
 
-function ApproveForm({ booking: b, now, onOpen, onDone, onRevise, secondary }: AnswerProps) {
+function ApproveForm({ booking: b, now, onOpen, onDone, onRevise, onApproved, secondary }: AnswerProps) {
   const action = useAction()
   const one = b.items.length === 1
   const blocked = b.items.some((i) => i.lockedBy || i.fleetItem.isBlacklisted)
+  const paperWarnings = b.items.flatMap((i) => {
+    const start = i.startDate && new Date(i.startDate).getTime() > now ? new Date(i.startDate) : new Date(now)
+    const end = new Date(start)
+    end.setMonth(end.getMonth() + i.durationMonths)
+    return ([['Insurance', i.fleetItem.insuranceExpiry], ['NTSA inspection', i.fleetItem.inspectionExpiry]] as const).flatMap(([label, expiry]) => {
+      if (!expiry) return []
+      const expiryDay = isoDay(expiry)
+      const today = isoDay(new Date(now))
+      if (expiryDay < today) return [`${i.fleetItem.name} (${i.fleetItem.registrationOrAssetCode}): ${label} expired on ${date(expiry)}. Renew before handover.`]
+      if (expiryDay <= isoDay(end)) return [`${i.fleetItem.name} (${i.fleetItem.registrationOrAssetCode}): ${label} expires on ${date(expiry)}, before this lease ends.`]
+      return []
+    })
+  })
   return (
     <ActionForm title="The client has accepted. Ready to approve" submit={one ? 'Approve and lock asset' : `Approve and lock ${b.items.length} assets`} busyLabel="Locking…" action={action} disabled={blocked} secondary={secondary} onSubmit={async () => {
-      await staffSend(`bookings/${b.id}/approve`, 'POST', {})
+      const res = await staffSend<ApprovalResult>(`bookings/${b.id}/approve`, 'POST', {})
+      onApproved?.(res.warnings ?? [])
       await onDone()
     }}>
       <p className="text-[0.9375rem] font-medium text-emerald [overflow-wrap:anywhere]">{acceptanceText(b.revisions.at(-1)!)}</p>
+      {paperWarnings.length > 0 && (
+        <Notice tone="warning">
+          <p className="font-semibold">Paperwork warning — lapsed papers will block handover:</p>
+          <ul className="mt-1 list-disc pl-5">{paperWarnings.map((w) => <li key={w}>{w}</li>)}</ul>
+        </Notice>
+      )}
       <ul className="!mb-2">{b.items.map((item) => <MachineRow key={item.id} booking={b} item={item} now={now} onOpen={onOpen} onDone={onDone} />)}</ul>
       <p className="tabular border-t border-line pt-3 text-[0.9375rem]">
         {blocked ? <span className="font-semibold text-red">{one ? 'This machine' : 'A machine'} is not free, so nothing can be approved yet.</span> : <>Approving reserves {one ? 'the machine' : `all ${b.items.length}`} and asks the client for <strong>{kes(b.upfrontDue)}</strong>.</>}{' '}

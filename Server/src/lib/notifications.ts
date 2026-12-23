@@ -1,9 +1,10 @@
-import type { BookingStatus, BreakdownLog, Inquiry } from '@prisma/client'
+import type { BookingStatus, BreakdownLog, FleetItem, Inquiry } from '@prisma/client'
 import { config } from '../config'
 import { brand, business, DEMO_NOTE, rules } from '../settings'
 import { nextPayment, owedBy } from './billing'
 import { openBreakdown, unitLabel, type BookingWithItems, type ItemWithUnit, type PaymentOutcome } from './booking-state-machine'
-import { formatDate, formatDateTime, shortDate, shortDateTime } from './dates'
+import type { ComplianceKind } from './compliance'
+import { formatDate, formatDateTime, nairobiDay, shortDate, shortDateTime } from './dates'
 import { capitalise, deliveryOf, quotedLabel } from './delivery'
 import { sendEmail, type DeliveryResult } from './email'
 import { isKenyan } from './phone'
@@ -28,7 +29,7 @@ export type ClientEvent =
   | 'UNIT_REPLACED'
   | 'QUOTE_ACCEPTED'
   | 'QUOTE_DECLINED' // by the client
-export type StaffEvent = 'QUOTE_ACCEPTED' | 'QUOTE_DECLINED' | 'NEW_REQUEST' | 'LEASE_OVERDUE' | 'PAYMENT_LATE'
+export type StaffEvent = 'QUOTE_ACCEPTED' | 'QUOTE_DECLINED' | 'NEW_REQUEST' | 'HOLD_EXPIRED' | 'LEASE_OVERDUE' | 'PAYMENT_LATE'
 
 export interface Details {
   receipt?: { reference: string; amountKes: number; outcome: PaymentOutcome }
@@ -466,6 +467,25 @@ export function staffMessage(event: StaffEvent, b: BookingWithItems, items: Item
       sms: fit((m) => `New request ${b.referenceCode}: ${m}${items.length === 1 ? `, ${months(items[0].durationMonths)}` : ''}. ${cut(b.companyName, 24)}, ${cut(b.siteLocation, 24)}.`, brief(items)),
     }
   }
+  if (event === 'HOLD_EXPIRED') {
+    const deadline = b.holdExpiresAt ? formatDateTime(b.holdExpiresAt) : 'an earlier deadline'
+    return {
+      subject: `Hold expired: ${b.referenceCode}, ${b.companyName}`,
+      heading: 'Payment hold expired',
+      intro: [
+        `The payment hold for ${b.referenceCode} expired on ${deadline}.`,
+        'Check M-Pesa and bank statements for an unrecorded payment before releasing the booking. If no payment has arrived, cancel it manually in the dashboard to free the machine.',
+      ],
+      rows: [
+        ...items.map((i): Row => ['Machine', unitLabel(i.fleetItem)]),
+        ['Upfront due', formatKes(upfrontDue(b))],
+        ['Paid so far', formatKes(b.amountPaid ?? 0)],
+        ...people,
+      ],
+      action: { label: 'Open in the dashboard', url },
+      sms: fit((m) => `HOLD EXPIRED ${b.referenceCode}: ${m}. ${cut(b.companyName, 24)} ${b.clientPhone ?? ''}. Check payment or cancel.`, brief(items)),
+    }
+  }
   if (event === 'PAYMENT_LATE') {
     const owed = formatKes(owedBy(b, new Date()))
     return {
@@ -540,7 +560,9 @@ export const renderText = (m: Message) =>
 // Delivery
 // ---------------------------------------------------------------------------
 
-async function deliver(event: string, about: { bookingId: string; label: string } | { inquiryId: string; label: string }, message: Message, email: string | null | undefined, phone: string | null | undefined) {
+type AlertSubject = { bookingId: string; label: string } | { inquiryId: string; label: string } | { fleetItemId: string; label: string }
+
+async function deliver(event: string, about: AlertSubject, message: Message, email: string | null | undefined, phone: string | null | undefined) {
   const attempts = await Promise.all([
     email ? sendEmail({ to: email, subject: message.subject, html: renderHtml(message), text: renderText(message) }).then((result) => ({ channel: 'email', to: email, result })) : null,
     phone && message.sms ? sendSms(phone, message.sms).then((result) => ({ channel: 'sms', to: phone, result })) : null,
@@ -552,6 +574,7 @@ async function deliver(event: string, about: { bookingId: string; label: string 
   await prisma.auditLog.createMany({
     data: made.map(({ channel, to, result }) => ({
       bookingId: 'bookingId' in about ? about.bookingId : null,
+      fleetItemId: 'fleetItemId' in about ? about.fleetItemId : null,
       action: `NOTIFICATION_${result.status}`,
       metadata: { event, ...('inquiryId' in about ? { inquiryId: about.inquiryId } : {}), channel, to, ...(result.status === 'FAILED' ? { error: result.error } : {}) },
     })),
@@ -567,7 +590,7 @@ export const notifyClient = (event: ClientEvent, b: BookingWithItems, details?: 
   deliver(event, { bookingId: b.id, label: b.referenceCode }, clientMessage(event, b, details), b.clientEmail, smsNumber(b.clientPhone))
 
 /** Alerts staff. With no staff contact configured it logs once and counts as handled, so the worker does not loop. */
-async function alertStaff(event: string, about: Parameters<typeof deliver>[1], message: Message, urgent: boolean) {
+async function alertStaff(event: string, about: AlertSubject, message: Message, urgent: boolean) {
   const { staffInbox } = config.email
   const { staffPhone } = config.sms
   if (!staffInbox && !staffPhone) {
@@ -579,7 +602,28 @@ async function alertStaff(event: string, about: Parameters<typeof deliver>[1], m
 }
 
 export const notifyStaff = (event: StaffEvent, b: BookingWithItems, items = liveItems(b)) =>
-  alertStaff(event, { bookingId: b.id, label: b.referenceCode }, staffMessage(event, b, items), event === 'LEASE_OVERDUE')
+  alertStaff(event, { bookingId: b.id, label: b.referenceCode }, staffMessage(event, b, items), event === 'LEASE_OVERDUE' || event === 'HOLD_EXPIRED')
+
+export function complianceExpiryMessage(unit: Pick<FleetItem, 'id' | 'name' | 'registrationOrAssetCode'>, kind: ComplianceKind, expiry: Date, now = new Date()): Message {
+  const expired = nairobiDay(expiry) < nairobiDay(now)
+  const doc = kind === 'INSURANCE' ? 'Insurance' : 'NTSA inspection'
+  const shortDoc = kind === 'INSURANCE' ? 'INSURANCE' : 'NTSA'
+  const dayText = formatDate(expiry)
+  return {
+    subject: `${doc} ${expired ? 'expired' : 'expiring'}: ${unit.registrationOrAssetCode}`,
+    heading: `${doc} ${expired ? 'has expired' : 'is expiring soon'}`,
+    intro: [
+      `${unitLabel(unit)} ${expired ? `has ${doc.toLowerCase()} that expired on ${dayText}.` : `has ${doc.toLowerCase()} expiring on ${dayText}.`}`,
+      expired ? 'Handover and breakdown replacement dispatch are blocked for this unit until the renewal date is updated in Fleet.' : 'Renew it and update the expiry date in Fleet before it lapses.',
+    ],
+    rows: [['Unit', unitLabel(unit)], ['Document', doc], ['Expiry date', dayText]],
+    action: { label: 'Open Fleet', url: `${config.publicSiteUrl}/staff/fleet` },
+    sms: fit((m) => `${shortDoc} ${expired ? 'EXPIRED' : 'EXPIRING'}: ${m} (${unit.registrationOrAssetCode}) ${expired ? 'expired' : 'due'} ${shortDate(expiry)}. Renew in Fleet.`, unit.name),
+  }
+}
+
+export const notifyComplianceExpiry = (unit: Pick<FleetItem, 'id' | 'name' | 'registrationOrAssetCode'>, kind: ComplianceKind, expiry: Date, now = new Date()) =>
+  alertStaff(kind === 'INSURANCE' ? 'INSURANCE_EXPIRY' : 'NTSA_EXPIRY', { fleetItemId: unit.id, label: unitLabel(unit) }, complianceExpiryMessage(unit, kind, expiry, now), true)
 
 export const inquiryMessage = (inquiry: Pick<Inquiry, 'name' | 'phone' | 'message'>): Message => ({
   subject: `Callback: ${inquiry.name}`,

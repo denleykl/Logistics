@@ -83,6 +83,12 @@ enum MeterUnit {
   KM
 }
 
+enum FleetOutageSource {
+  MANUAL_BLACKLIST
+  RETURN_MAINTENANCE
+  BREAKDOWN_SWAP
+}
+
 enum StaffRole {
   ADMIN
   OPERATIONS
@@ -114,19 +120,24 @@ model FleetItem {
   blacklistReason String?
   blacklistedAt   DateTime?
 
-  inspectionExpiry DateTime? // NTSA inspection sticker
-  insuranceExpiry  DateTime?
-  imageUrl         String?
+  inspectionExpiry           DateTime? // NTSA inspection sticker
+  insuranceExpiry            DateTime?
+  insuranceExpiryAlertSentAt DateTime?
+  ntsaExpiryAlertSentAt      DateTime?
+  imageUrl                   String?
 
   bookingItems BookingItem[]
   breakdowns   BreakdownLog[]
   swaps        SwappedUnit[]
   auditLogs    AuditLog[]
+  outages      FleetOutage[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([isBlacklisted, category])
+  @@index([isBlacklisted, insuranceExpiry])
+  @@index([isBlacklisted, inspectionExpiry])
 }
 
 model Booking {
@@ -177,19 +188,22 @@ model Booking {
   quoteOutdatedAt    DateTime?
   /// The client turned the quote down. The status is CANCELLED, and closureReason is in their words.
   declinedByClientAt DateTime?
-  approvedAt         DateTime?
-  holdExpiresAt      DateTime?
-  completedAt        DateTime? // the last machine came back
+  approvedAt            DateTime?
+  holdExpiresAt         DateTime?
+  holdExpiryAlertSentAt DateTime?
+  completedAt           DateTime? // the last machine came back
 
   revisions QuoteRevision[]
   payments  Payment[]
   auditLogs AuditLog[]
   messages  BookingMessage[]
+  outages   FleetOutage[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([status, createdAt])
+  @@index([status, holdExpiresAt])
 }
 
 /// One official quote as it was sent: version 1, 2, 3... A trigger (see migration) refuses any change to
@@ -331,6 +345,7 @@ model BreakdownLog {
   /// Transport for a replacement, charged only when the fault was the client's. Before VAT.
   transportKes     Int               @default(0)
   swappedUnit      SwappedUnit?
+  outages          FleetOutage[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -385,11 +400,35 @@ model StaffUser {
   payments     Payment[]
   auditLogs    AuditLog[]
   inquiries    Inquiry[]
-  quotesSent   QuoteRevision[]  @relation("sentBy")
-  acceptances  QuoteRevision[]  @relation("acceptedBy")
-  messages     BookingMessage[]
-  createdAt    DateTime         @default(now())
-  updatedAt    DateTime         @default(now()) @updatedAt
+  quotesSent      QuoteRevision[]  @relation("sentBy")
+  acceptances     QuoteRevision[]  @relation("acceptedBy")
+  messages        BookingMessage[]
+  outagesCreated  FleetOutage[]    @relation("outageCreatedBy")
+  outagesResolved FleetOutage[]    @relation("outageResolvedBy")
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @default(now()) @updatedAt
+}
+
+/// One period a unit was off the catalog (manual blacklist, return maintenance, or breakdown swap).
+/// At most one open outage per unit ("FleetOutage_one_open_per_fleet_item" partial unique index).
+model FleetOutage {
+  id             String            @id @default(cuid())
+  fleetItemId    String
+  fleetItem      FleetItem         @relation(fields: [fleetItemId], references: [id], onDelete: Restrict)
+  reason         String
+  source         FleetOutageSource
+  startedAt      DateTime          @default(now())
+  endedAt        DateTime?
+  createdById    String?
+  createdBy      StaffUser?        @relation("outageCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  resolvedById   String?
+  resolvedBy     StaffUser?        @relation("outageResolvedBy", fields: [resolvedById], references: [id], onDelete: SetNull)
+  bookingId      String?
+  booking        Booking?          @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+  breakdownLogId String?
+  breakdownLog   BreakdownLog?     @relation(fields: [breakdownLogId], references: [id], onDelete: SetNull)
+
+  @@index([fleetItemId, startedAt])
 }
 
 /// A callback request from the homepage. Not a booking: no machine, dates or KRA PIN.

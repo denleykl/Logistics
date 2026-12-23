@@ -377,3 +377,7 @@ export interface Agreement {
   isDraft: boolean
   questions: string[]
 }
+
+export interface ApprovalResult {
+  warnings?: string[]
+}

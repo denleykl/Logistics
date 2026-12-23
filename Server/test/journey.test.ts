@@ -1297,3 +1297,133 @@ test('health checks say what is wrong', async () => {
     await query('ALTER TABLE "Booking" RENAME COLUMN "gone" TO "referenceCode"')
   }
 })
+
+test('expired payment hold sweep alerts staff once and keeps the booking APPROVED and machine locked', async () => {
+  await sweep()
+  const unit = await addUnit()
+  const b = await bookingAt('APPROVED', unit)
+  await query(`UPDATE "Booking" SET "holdExpiresAt" = now() - interval '2 hours' WHERE id = $1`, [b.id])
+  const first = await sweep()
+  assert.equal(first!.alerted, 1)
+  assert.equal((await sweep())!.alerted, 0, 'alerts only once per hold')
+  const now = await detail(b.id)
+  assert.equal(now.status, 'APPROVED')
+  assert.equal(now.items[0].itemStatus, 'RESERVED')
+  assert.ok(now.holdExpiryAlertSentAt)
+  assert.equal(await availability(unit), 'LEASED')
+  assert.equal((await query(`SELECT 1 FROM "AuditLog" WHERE "bookingId" = $1 AND action = 'HOLD_EXPIRED_ALERTED'`, [b.id])).length, 1)
+  assert.ok((await events(b.id)).includes('HOLD_EXPIRED:email'))
+})
+
+test('insurance and NTSA compliance: hard blocks at handover/swap, soft warnings at approval, and 14-day alerts reset on update', async () => {
+  const { nairobiDay, addDays } = await import('../src/lib/dates')
+  const day = (offset: number) => nairobiDay(addDays(new Date(), offset))
+
+  // Valid papers beyond lease end -> no approval warnings
+  const validUnit = await addUnit({ insuranceExpiry: day(400), inspectionExpiry: day(400) })
+  const validBooking = await submit(validUnit)
+  await quote(validBooking.id)
+  const cleanApprove = await approve(validBooking.id)
+  assert.deepEqual(cleanApprove.body.warnings, [])
+
+  // Soon-expiring papers -> approval returns warnings, handover still allowed
+  const expiringUnit = await addUnit({ insuranceExpiry: day(10), inspectionExpiry: day(400) })
+  const expiringBooking = await submit(expiringUnit)
+  await quote(expiringBooking.id)
+  const warnApprove = await approve(expiringBooking.id)
+  assert.equal(warnApprove.status, 200)
+  assert.ok(warnApprove.body.warnings.some((w: string) => /Insurance expires/.test(w)))
+
+  // Expired papers -> approval warns, handover hard-blocked until updated
+  const lapsedUnit = await addUnit({ insuranceExpiry: day(-5), inspectionExpiry: day(-2) })
+  const lapsedBooking = await submit(lapsedUnit)
+  await quote(lapsedBooking.id)
+  const lapsedApprove = await approve(lapsedBooking.id)
+  assert.equal(lapsedApprove.status, 200)
+  assert.equal(lapsedApprove.body.warnings.length, 2)
+  await act(lapsedBooking.id, 'payments', bank(760_000))
+  const blocked = await onItem(lapsedBooking.id, 'handover', handover)
+  assert.deepEqual([blocked.status, blocked.body.code], [400, 'COMPLIANCE_EXPIRED'])
+  assert.match(blocked.body.error, /insurance \(expired/)
+  assert.match(blocked.body.error, /NTSA inspection \(expired/)
+
+  // Renew papers -> handover succeeds
+  await app.call('PATCH', `/api/fleet/${lapsedUnit}`, { insuranceExpiry: day(180), inspectionExpiry: day(180) }, admin)
+  assert.equal((await onItem(lapsedBooking.id, 'handover', handover)).status, 200)
+
+  // Breakdown swap rejects replacement unit with lapsed papers, leaving breakdown open
+  const lapsedSpare = await addUnit({ insuranceExpiry: day(-1), inspectionExpiry: day(90), currentMeterReading: 3400 })
+  await onItem(lapsedBooking.id, 'breakdown', fault())
+  const swapBlocked = await onItem(lapsedBooking.id, 'breakdown/replace', replacement(lapsedSpare))
+  assert.deepEqual([swapBlocked.status, swapBlocked.body.code], [400, 'COMPLIANCE_EXPIRED'])
+  assert.match(swapBlocked.body.error, /insurance \(expired/)
+  assert.equal((await detail(lapsedBooking.id)).items[0].breakdowns[0].resolvedAt, null)
+
+  // 14-day proactive sweep alerts once, skips blacklisted units, and resets only when date changes
+  await query(`UPDATE "FleetItem" SET "insuranceExpiryAlertSentAt" = now(), "ntsaExpiryAlertSentAt" = now()`)
+  const alertUnit = await addUnit({ insuranceExpiry: day(10), inspectionExpiry: day(10) })
+  const hiddenUnit = await addUnit({ insuranceExpiry: day(5), inspectionExpiry: day(5) })
+  await app.call('POST', `/api/fleet/${hiddenUnit}/blacklist`, { reason: 'In workshop' }, admin)
+  const firstSweep = await sweep()
+  assert.equal(firstSweep!.alerted, 2, 'insurance + NTSA for active unit only')
+  assert.equal((await sweep())!.alerted, 0)
+  assert.equal((await query(`SELECT 1 FROM "AuditLog" WHERE "fleetItemId" = $1 AND action IN ('INSURANCE_EXPIRY_ALERTED', 'NTSA_EXPIRY_ALERTED')`, [alertUnit])).length, 2)
+  assert.equal((await query(`SELECT 1 FROM "AuditLog" WHERE "fleetItemId" = $1 AND action IN ('INSURANCE_EXPIRY_ALERTED', 'NTSA_EXPIRY_ALERTED')`, [hiddenUnit])).length, 0)
+
+  // Unrelated PATCH does not reset alert timestamps
+  await app.call('PATCH', `/api/fleet/${alertUnit}`, { name: 'Renamed Loader' }, admin)
+  let [flags] = await query<{ ins: Date | null; ntsa: Date | null }>('SELECT "insuranceExpiryAlertSentAt" AS ins, "ntsaExpiryAlertSentAt" AS ntsa FROM "FleetItem" WHERE id = $1', [alertUnit])
+  assert.ok(flags.ins && flags.ntsa)
+
+  // Updating insurance expiry resets only insuranceExpiryAlertSentAt
+  await app.call('PATCH', `/api/fleet/${alertUnit}`, { insuranceExpiry: day(12) }, admin)
+  ;[flags] = await query<{ ins: Date | null; ntsa: Date | null }>('SELECT "insuranceExpiryAlertSentAt" AS ins, "ntsaExpiryAlertSentAt" AS ntsa FROM "FleetItem" WHERE id = $1', [alertUnit])
+  assert.equal(flags.ins, null)
+  assert.ok(flags.ntsa)
+  assert.equal((await sweep())!.alerted, 1, 'alerts again for the renewed insurance window')
+})
+
+test('FleetOutage tracks manual blacklist, maintenance return, and breakdown swap, closing on clear', async () => {
+  const outagesOf = (fleetItemId: string) => query<{ source: string; reason: string; endedAt: Date | null; createdById: string | null; resolvedById: string | null; bookingId: string | null; breakdownLogId: string | null }>(
+    `SELECT source, reason, "endedAt", "createdById", "resolvedById", "bookingId", "breakdownLogId" FROM "FleetOutage" WHERE "fleetItemId" = $1 ORDER BY "startedAt"`,
+    [fleetItemId],
+  )
+
+  // 1. Manual blacklist + duplicate guard + clear + re-blacklist keeps history
+  const manual = await addUnit()
+  assert.equal((await app.call('POST', `/api/fleet/${manual}/blacklist`, { reason: 'Annual service' }, admin)).status, 200)
+  assert.equal((await app.call('POST', `/api/fleet/${manual}/blacklist`, { reason: 'Again' }, admin)).body.code, 'ALREADY_BLACKLISTED')
+  await assert.rejects(
+    query(`INSERT INTO "FleetOutage" (id, "fleetItemId", reason, source) VALUES ('dup-outage', $1, 'Direct dup', 'MANUAL_BLACKLIST')`, [manual]),
+    /FleetOutage_one_open_per_fleet_item/,
+  )
+  let rows = await outagesOf(manual)
+  assert.equal(rows.length, 1)
+  assert.deepEqual([rows[0].source, rows[0].reason, rows[0].endedAt, rows[0].createdById, rows[0].resolvedById], ['MANUAL_BLACKLIST', 'Annual service', null, 'adm', null])
+
+  assert.equal((await app.call('POST', `/api/fleet/${manual}/clear`, {}, admin)).status, 200)
+  rows = await outagesOf(manual)
+  assert.ok(rows[0].endedAt)
+  assert.equal(rows[0].resolvedById, 'adm')
+
+  // 2. Return with MAINTENANCE outcome opens RETURN_MAINTENANCE linked to bookingId
+  const retUnit = await addUnit()
+  const retBooking = await bookingAt('ACTIVE', retUnit)
+  assert.equal((await onItem(retBooking.id, 'return', { ...back, outcome: 'MAINTENANCE', blacklistReason: 'Track tensioner worn' })).status, 200)
+  rows = await outagesOf(retUnit)
+  assert.deepEqual([rows[0].source, rows[0].reason, rows[0].bookingId, rows[0].endedAt], ['RETURN_MAINTENANCE', 'Track tensioner worn', retBooking.id, null])
+  assert.equal((await app.call('POST', `/api/fleet/${retUnit}/clear`, {}, admin)).status, 200)
+  assert.ok((await outagesOf(retUnit))[0].endedAt)
+
+  // 3. Breakdown swap opens BREAKDOWN_SWAP linked to bookingId and breakdownLogId
+  const [swapOld, swapNew] = [await addUnit(), await addUnit({ currentMeterReading: 3400 })]
+  const swapBooking = await bookingAt('ACTIVE', swapOld)
+  await onItem(swapBooking.id, 'breakdown', fault({ notes: 'Injector failure' }))
+  const replaced = await onItem(swapBooking.id, 'breakdown/replace', replacement(swapNew))
+  assert.equal(replaced.status, 200)
+  const breakdownId = replaced.body.items[0].breakdowns[0].id as string
+  rows = await outagesOf(swapOld)
+  assert.deepEqual([rows[0].source, rows[0].reason, rows[0].bookingId, rows[0].breakdownLogId, rows[0].endedAt], ['BREAKDOWN_SWAP', 'Injector failure', swapBooking.id, breakdownId, null])
+  assert.equal((await app.call('POST', `/api/fleet/${swapOld}/clear`, {}, admin)).status, 200)
+  assert.ok((await outagesOf(swapOld))[0].endedAt)
+})
