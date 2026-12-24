@@ -150,7 +150,7 @@ export interface FullBooking extends TrackedBase {
   hasKraPin: boolean
   /** False for numbers outside Kenya. Those clients hear from us by email only. */
   smsUpdates: boolean
-  quote: { rental: number; mobilization: number; credits: number; replacementTransport: number; vatRate: number | null; vatAmount: number | null; total: number; upfrontDue: number } | null
+  quote: { rental: number; mobilization: number; credits: number; replacementTransport: number; holdoverFees?: number; vatRate: number | null; vatAmount: number | null; total: number; upfrontDue: number } | null
   amountPaid: number
   payments: { reference: string; amountKes: number; date: string }[]
   nextPayment: NextPayment | null
@@ -264,6 +264,9 @@ interface BookingItemBase {
   paidThroughDate: string | null
   monthlyRateSnapshot: number
   mobilizationFee: number | null
+  holdoverDays?: number
+  holdoverFeeKes?: number
+  holdoverWaiveReason?: string | null
 }
 export interface BreakdownLog extends Breakdown {
   lessorFault: boolean
@@ -331,6 +334,8 @@ export interface BookingItem extends BookingItemBase {
   dispatchCondition: Condition | null
   returnCondition: Condition | null
   overdue: boolean
+  overdueDays?: number
+  suggestedHoldoverFeeKes?: number
   paidMonths: number
   breakdowns: BreakdownLog[]
   swaps: { id: string; onSiteFrom: string; onSiteTo: string; fleetItem: FleetItem }[]
@@ -378,7 +383,7 @@ export interface BookingDetail extends Omit<BookingRow, 'items'> {
   netPaid: number
   auditLogs: AuditEntry[]
   upfrontDue: number
-  adjustments: { credits: number; replacementTransport: number }
+  adjustments: { credits: number; replacementTransport: number; holdoverFees?: number }
   nextPayment: NextPayment | null
   /** Machines were swapped or removed after the quote went out. */
   changedSinceQuote: boolean

@@ -271,3 +271,37 @@ test('phase 2a migration backfills Payment.paidAt, adds Refund with RLS & constr
   )
   assert.deepEqual(expectedIndexes.filter((name) => !found.has(name)), [])
 })
+
+test('phase 2b migration adds holdover columns with defaults and non-negative CHECK constraints', async () => {
+  await resetDatabase()
+  await migrate(0, 12)
+  await query(`
+    INSERT INTO "FleetItem" (id, name, category, "registrationOrAssetCode", "monthlyRateKes", "updatedAt")
+    VALUES ('u-p2b', 'Backhoe', 'EARTHMOVING', 'KBB 200B', 720000, now());
+    INSERT INTO "Booking" (id, "referenceCode", status, "clientName", "companyName", "clientEmail", "siteLocation", "breakdownCreditDivisor", "updatedAt")
+    VALUES ('b-p2b', 'LGS-2026-1000', 'ACTIVE', 'Kamau', 'Kamau Ltd', 'k@x.co', 'Thika', 30, now());
+    INSERT INTO "BookingItem" (id, "bookingId", "fleetItemId", "durationMonths", "monthlyRateSnapshot", "updatedAt")
+    VALUES ('i-p2b', 'b-p2b', 'u-p2b', 3, 720000, now());
+  `)
+  await migrate(12, 13)
+
+  const [item] = await query<{ holdoverDays: number; holdoverFeeKes: number; holdoverWaiveReason: string | null }>(
+    `SELECT "holdoverDays", "holdoverFeeKes", "holdoverWaiveReason" FROM "BookingItem" WHERE id = 'i-p2b'`,
+  )
+  assert.deepEqual(item, { holdoverDays: 0, holdoverFeeKes: 0, holdoverWaiveReason: null })
+
+  await assert.rejects(
+    query(`UPDATE "BookingItem" SET "holdoverDays" = -1 WHERE id = 'i-p2b'`),
+    /BookingItem_holdoverDays_nonnegative/,
+  )
+  await assert.rejects(
+    query(`UPDATE "BookingItem" SET "holdoverFeeKes" = -1 WHERE id = 'i-p2b'`),
+    /BookingItem_holdoverFeeKes_nonnegative/,
+  )
+
+  await query(`UPDATE "BookingItem" SET "holdoverDays" = 3, "holdoverFeeKes" = 72000, "holdoverWaiveReason" = NULL WHERE id = 'i-p2b'`)
+  const [updated] = await query<{ holdoverDays: number; holdoverFeeKes: number; holdoverWaiveReason: string | null }>(
+    `SELECT "holdoverDays", "holdoverFeeKes", "holdoverWaiveReason" FROM "BookingItem" WHERE id = 'i-p2b'`,
+  )
+  assert.deepEqual(updated, { holdoverDays: 3, holdoverFeeKes: 72000, holdoverWaiveReason: null })
+})

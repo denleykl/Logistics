@@ -17,6 +17,7 @@ if (!url || !/test/i.test(new URL(url).pathname) || !['localhost', '127.0.0.1'].
 Object.assign(process.env, {
   DATABASE_URL: url,
   JWT_SECRET: 'test-secret-that-is-long-enough-000000',
+  PUBLIC_SITE_URL: 'https://example.co.ke',
   AGREEMENTS_DIR: join(__dirname, 'fixtures/agreements'),
   STAFF_NOTIFICATION_EMAIL: 'ops@example.com',
   // Blank on purpose: dotenv will not overwrite them, so a real key in .env can never be used by a test.

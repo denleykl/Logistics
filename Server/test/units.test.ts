@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { balanceSummary, netPaid, nextPayment, owedBy, paidThrough, totalRefunded, type BillableBooking, type BillableItem } from '../src/lib/billing'
+import { balanceSummary, netPaid, nextPayment, overdueDays, owedBy, paidThrough, suggestedHoldoverFee, totalHoldover, totalRefunded, type BillableBooking, type BillableItem } from '../src/lib/billing'
 import { addMonths, daysBetween, nairobiDay, parseNairobiDay } from '../src/lib/dates'
 import { normalizeKenyanPhone } from '../src/lib/phone'
 import { calculateQuote, upfrontDue } from '../src/lib/pricing'
@@ -98,6 +98,111 @@ test('refunds reduce net paid totals, overpayments, and remaining balances witho
 test('lost days are calendar days in Nairobi', () => {
   assert.equal(daysBetween(new Date('2027-01-04T20:00:00Z'), new Date('2027-01-05T05:00:00Z')), 1, 'Monday night to Tuesday morning')
   assert.equal(daysBetween(new Date('2027-01-05T05:00:00Z'), new Date('2027-01-05T20:30:00Z')), 0)
+})
+
+test('overdueDays and suggestedHoldoverFee handle Nairobi days, lessor-fault holds, and rounding', () => {
+  assert.equal(overdueDays({ endDate: null }, new Date('2027-02-10T10:00:00Z')), 0)
+  // Same Nairobi calendar day or earlier -> 0
+  assert.equal(overdueDays({ endDate: new Date('2027-02-10T01:00:00Z') }, new Date('2027-02-10T20:00:00Z')), 0)
+  assert.equal(overdueDays({ endDate: new Date('2027-02-12T10:00:00Z') }, new Date('2027-02-10T10:00:00Z')), 0)
+  // Crosses UTC/EAT midnight boundary: 2027-02-09 22:00 UTC is 2027-02-10 01:00 EAT
+  assert.equal(overdueDays({ endDate: new Date('2027-02-09T20:00:00Z') }, new Date('2027-02-09T22:00:00Z')), 1)
+  assert.equal(overdueDays({ endDate: new Date('2027-02-07T09:00:00Z') }, new Date('2027-02-10T09:00:00Z')), 3)
+
+  // Open lessor-fault breakdown started before endDate pauses the entire overdue window
+  assert.equal(
+    overdueDays(
+      {
+        endDate: new Date('2027-02-07T09:00:00Z'),
+        breakdowns: [{ resolvedAt: null, lessorFault: true, reportedAt: new Date('2027-02-06T09:00:00Z') }],
+      },
+      new Date('2027-02-10T09:00:00Z'),
+    ),
+    0,
+  )
+  // Open lessor-fault breakdown started 2 days after endDate excludes 1 hold day -> 2 overdue
+  assert.equal(
+    overdueDays(
+      {
+        endDate: new Date('2027-02-07T09:00:00Z'),
+        breakdowns: [{ resolvedAt: null, lessorFault: true, reportedAt: new Date('2027-02-09T09:00:00Z') }],
+      },
+      new Date('2027-02-10T09:00:00Z'),
+    ),
+    2,
+  )
+  // Client-fault open breakdown and resolved lessor-fault breakdown do NOT reduce overdue days
+  assert.equal(
+    overdueDays(
+      {
+        endDate: new Date('2027-02-07T09:00:00Z'),
+        breakdowns: [{ resolvedAt: null, lessorFault: false, reportedAt: new Date('2027-02-06T09:00:00Z') }],
+      },
+      new Date('2027-02-10T09:00:00Z'),
+    ),
+    3,
+  )
+  assert.equal(
+    overdueDays(
+      {
+        endDate: new Date('2027-02-07T09:00:00Z'),
+        breakdowns: [{ resolvedAt: new Date('2027-02-09T09:00:00Z'), lessorFault: true, reportedAt: new Date('2027-02-06T09:00:00Z') }],
+      },
+      new Date('2027-02-10T09:00:00Z'),
+    ),
+    3,
+  )
+
+  assert.equal(suggestedHoldoverFee(720_000, 0, 30), 0)
+  assert.equal(suggestedHoldoverFee(720_000, 3, 30), 72_000)
+  assert.equal(suggestedHoldoverFee(500_000, 2, 30), Math.round((500_000 / 30) * 2))
+  assert.equal(suggestedHoldoverFee(720_000, 3, 26), Math.round((720_000 / 26) * 3))
+})
+
+test('holdover fees integrate with calculateQuote, balanceSummary, owedBy, and nextPayment without altering FIFO paidThrough', () => {
+  const item = (id: string, start: string | null, over: Partial<BillableItem> = {}): BillableItem => ({
+    id, monthlyRateSnapshot: 300_000, durationMonths: 2, mobilizationFee: 10_000, removedAt: null, returnedAt: null, breakdowns: [],
+    activatedAt: start ? parseNairobiDay(start) : null, ...over,
+  })
+  const returnedLate = item('a', '2027-01-05', { returnedAt: parseNairobiDay('2027-03-08'), holdoverFeeKes: 30_000 })
+  const active = item('b', '2027-01-05')
+
+  // Quote totals include holdoverFeeKes with VAT applied once
+  assert.deepEqual(calculateQuote([returnedLate, active], null), { rental: 1_200_000, mobilization: 20_000, vatAmount: null, total: 1_250_000 })
+  assert.deepEqual(calculateQuote([returnedLate, active], VAT), { rental: 1_200_000, mobilization: 20_000, vatAmount: 200_000, total: 1_450_000 })
+  assert.equal(totalHoldover({ items: [returnedLate, active, { removedAt: new Date(), holdoverFeeKes: 99_999 }] }), 30_000)
+
+  // balanceSummary avoids double counting when totalQuoteAmount is already set, and computes total when omitted
+  assert.deepEqual(
+    balanceSummary({ totalQuoteAmount: 1_450_000, amountPaid: 1_500_000, refunds: [{ amountKes: 100_000 }], vatRate: VAT, items: [returnedLate, active] }),
+    { grossPaid: 1_500_000, refunded: 100_000, netPaid: 1_400_000, remaining: 50_000, overpayment: 0 },
+  )
+  assert.deepEqual(
+    balanceSummary({ totalQuoteAmount: null, amountPaid: 1_220_000, vatRate: null, items: [returnedLate, active] }),
+    { grossPaid: 1_220_000, refunded: 0, netPaid: 1_220_000, remaining: 30_000, overpayment: 0 },
+  )
+
+  // FIFO paidThrough ignores holdover so it never steals months from active machines
+  const bNoVat: BillableBooking = { amountPaid: 1_220_000, items: [returnedLate, active], vatRate: null }
+  assert.deepEqual(
+    bNoVat.items.map((i) => `${i.id}:${paidThrough(bNoVat, i).months}`),
+    ['a:2', 'b:2'],
+  )
+  // owedBy includes holdover from its return day onwards
+  assert.equal(owedBy(bNoVat, parseNairobiDay('2027-03-07')!), 0)
+  assert.equal(owedBy(bNoVat, parseNairobiDay('2027-03-08')!), 30_000)
+  assert.deepEqual(
+    [nextPayment(bNoVat, parseNairobiDay('2027-03-10')!)].map((n) => [n!.amountKes, nairobiDay(n!.dueDate), n!.late]),
+    [[30_000, '2027-03-08', true]],
+  )
+
+  // With VAT and a refund
+  const bVat: BillableBooking = { amountPaid: 1_450_000, refunds: [{ amountKes: 34_800 }], items: [returnedLate, active], vatRate: VAT }
+  assert.equal(owedBy(bVat, parseNairobiDay('2027-03-08')!), 34_800)
+  assert.deepEqual(
+    [nextPayment(bVat, parseNairobiDay('2027-03-08')!)].map((n) => [n!.amountKes, nairobiDay(n!.dueDate), n!.late]),
+    [[34_800, '2027-03-08', false]],
+  )
 })
 
 test('lease months are calendar months in Nairobi', () => {

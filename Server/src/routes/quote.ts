@@ -123,7 +123,7 @@ router.get('/:referenceCode', lookupLimiter, async (req, res) => {
   const now = new Date()
   const { rental, mobilization } = calculateQuote(items, b.vatRate)
   const delivery = deliveryOf(b)
-  const payable = b.status === 'QUOTED' || (PAYABLE_STATUSES.includes(b.status) && b.status !== 'COMPLETED')
+  const payable = b.status === 'QUOTED' || (PAYABLE_STATUSES.includes(b.status) && (b.status !== 'COMPLETED' || (b.totalQuoteAmount ?? 0) > netPaid(b)))
   res.json({
     access: 'full',
     ...basic,

@@ -163,6 +163,15 @@ export default function MachineRow({ booking, item, now, onDone, onOpen, rate, c
         {(canSwap || canRemove) && <div className="flex gap-4 sm:w-14 sm:flex-col sm:items-end sm:gap-0.5">{canSwap && link('swap', 'Swap')}{canRemove && link('remove', 'Remove')}</div>}
       </div>
       {broken && <p className="mt-1.5 text-sm font-semibold text-red">{broken.category === 'ROUTINE_SERVICE' ? 'Service' : 'Breakdown'} open, {days(Math.max(1, daysBetween(broken.reportedAt, new Date(now))))} <span className="font-normal text-muted">{broken.notes}</span></p>}
+      {item.itemStatus === 'RETURNED' && (item.holdoverDays ?? 0) > 0 && (
+        <p className="tabular mt-1 text-sm text-muted">
+          {(item.holdoverFeeKes ?? 0) > 0
+            ? `Holdover: ${days(item.holdoverDays!)} overdue · ${kes(item.holdoverFeeKes!)} charged${booking.vatEnabled ? ' (before VAT)' : ''}`
+            : item.holdoverWaiveReason
+              ? `Holdover: ${days(item.holdoverDays!)} overdue · fee waived — ${item.holdoverWaiveReason}`
+              : `Holdover: ${days(item.holdoverDays!)} overdue`}
+        </p>
+      )}
       {item.swaps.length > 0 && <p className="mt-1 text-sm text-muted">Took over from {item.swaps.map((s) => `${s.fleetItem.registrationOrAssetCode} on ${date(s.onSiteTo)}`).join(', ')}</p>}
       {lockedBy && <p className="mt-1.5 text-sm font-semibold text-red">Held by <button type="button" className="link" onClick={() => onOpen(lockedBy.id)}>{lockedBy.referenceCode}</button> ({statuses[lockedBy.status].toLowerCase()}). Swap {canRemove ? 'or remove it' : 'it'} to go ahead.</p>}
       {item.itemStatus === 'PENDING' && unit.isBlacklisted && <p className="mt-1.5 text-sm font-semibold text-red">Out of service: {unit.blacklistReason}. Swap {canRemove ? 'or remove it' : 'it'} to go ahead.</p>}

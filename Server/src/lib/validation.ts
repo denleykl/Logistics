@@ -213,8 +213,18 @@ export const returnSchema = z
     endMeterReading: meterReading,
     outcome: z.enum(['READY', 'MAINTENANCE'], { error: 'Choose what happens to the machine next.' }),
     blacklistReason: optionalText(500),
+    holdoverAction: z.enum(['CHARGE', 'WAIVE'], { error: 'Choose whether to charge or waive the holdover fee.' }).optional(),
+    holdoverFeeKes: kes('Holdover fee', 1).optional(),
+    holdoverWaiveReason: optionalText(500),
   })
-  .refine((v) => v.outcome === 'READY' || v.blacklistReason, { path: ['blacklistReason'], message: 'Say what needs repair or inspection.' })
+  .superRefine((v, ctx) => {
+    if (v.outcome === 'MAINTENANCE' && !v.blacklistReason) {
+      ctx.addIssue({ code: 'custom', path: ['blacklistReason'], message: 'Say what needs repair or inspection.' })
+    }
+    if (v.holdoverAction === 'WAIVE' && !v.holdoverWaiveReason) {
+      ctx.addIssue({ code: 'custom', path: ['holdoverWaiveReason'], message: 'Give a reason for waiving the holdover fee.' })
+    }
+  })
 
 export const extendSchema = z.object({
   months: monthsField('Choose how many months.', () => 1, (n) => `Add at least ${n}.`, (n) => `Add ${n} at most.`),

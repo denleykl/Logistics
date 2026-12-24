@@ -11,10 +11,11 @@ import { poolConfig } from '../lib/prisma-config'
  * prints the exact commands that bring the two back in line.
  */
 const MIGRATIONS = readdirSync(join(__dirname, '../../prisma/migrations')).filter((name) => /^\d{14}_/.test(name)).sort()
-const [INIT, LEASING, DRY_LEASE, INQUIRIES, ITEMS, FIELD_WORK, AGREEMENTS, DELIVERY_LABEL, REVISIONS, THREADS, PHASE1, PHASE2A] = MIGRATIONS
+const [INIT, LEASING, DRY_LEASE, INQUIRIES, ITEMS, FIELD_WORK, AGREEMENTS, DELIVERY_LABEL, REVISIONS, THREADS, PHASE1, PHASE2A, PHASE2B] = MIGRATIONS
 
 /** Columns that exist only after each migration. */
 const FINGERPRINTS: [migration: string, columns: string[]][] = [
+  [PHASE2B, ['BookingItem.holdoverDays', 'BookingItem.holdoverFeeKes', 'BookingItem.holdoverWaiveReason']],
   [PHASE2A, ['Refund.mpesaOrBankRef', 'Refund.refundedAt', 'Refund.etimsCreditNoteRef', 'Payment.paidAt', 'Booking.etimsInvoiceRef', 'BreakdownLog.etimsCreditNoteRef']],
   [PHASE1, ['Booking.holdExpiryAlertSentAt', 'FleetItem.insuranceExpiryAlertSentAt', 'FleetItem.ntsaExpiryAlertSentAt', 'FleetOutage.source', 'FleetOutage.endedAt']],
   [THREADS, ['BookingMessage.author', 'BookingMessage.revisionId']],
@@ -143,6 +144,24 @@ async function main() {
         issues.push({
           label: 'Row Level Security (RLS) is NOT enabled on Refund.',
           repair: ['ALTER TABLE "Refund" ENABLE ROW LEVEL SECURITY;'],
+        })
+      }
+    }
+    if (reached.includes(PHASE2B)) {
+      const checks = await db.query<{ conname: string }>(
+        `select conname from pg_constraint where conrelid = 'public."BookingItem"'::regclass and conname in ('BookingItem_holdoverDays_nonnegative', 'BookingItem_holdoverFeeKes_nonnegative')`,
+      )
+      const found = new Set(checks.rows.map((r) => r.conname))
+      if (!found.has('BookingItem_holdoverDays_nonnegative')) {
+        issues.push({
+          label: 'Missing CHECK constraint BookingItem_holdoverDays_nonnegative on BookingItem.',
+          repair: ['ALTER TABLE "BookingItem" ADD CONSTRAINT "BookingItem_holdoverDays_nonnegative" CHECK ("holdoverDays" >= 0);'],
+        })
+      }
+      if (!found.has('BookingItem_holdoverFeeKes_nonnegative')) {
+        issues.push({
+          label: 'Missing CHECK constraint BookingItem_holdoverFeeKes_nonnegative on BookingItem.',
+          repair: ['ALTER TABLE "BookingItem" ADD CONSTRAINT "BookingItem_holdoverFeeKes_nonnegative" CHECK ("holdoverFeeKes" >= 0);'],
         })
       }
     }

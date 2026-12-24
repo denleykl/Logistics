@@ -1,6 +1,6 @@
 import type { BookingStatus, Prisma } from '@prisma/client'
 import { Router, type Response } from 'express'
-import { netPaid, nextPayment, paidThrough, totalRefunded } from '../lib/billing'
+import { netPaid, nextPayment, overdueDays, paidThrough, suggestedHoldoverFee, totalRefunded } from '../lib/billing'
 import {
   acceptQuote, approve, canTransition, close, extendLease, handOver, holdersOf, isLate, recordRefund, removeMachine, reportBreakdown, resolveBreakdown, sendQuote,
   swapMachine, takeBack, verifyPayment, withItems, type Resolution,
@@ -99,14 +99,25 @@ router.get('/:id', async (req, res) => {
   const holders = await holdersOf(prisma, open, booking.id)
   const now = new Date()
   const targets: BookingStatus[] = ['QUOTED', 'APPROVED', 'PAID', 'ACTIVE', 'COMPLETED', 'REJECTED', 'CANCELLED']
+  const divisor = booking.breakdownCreditDivisor ?? rules.breakdownCreditDivisor
   res.json({
     ...booking,
-    items: booking.items.map((i) => ({ ...i, overdue: isLate(i, now), paidMonths: paidThrough(booking, i).months, lockedBy: (i.itemStatus === 'PENDING' && holders.get(i.fleetItemId)) || null })),
+    items: booking.items.map((i) => {
+      const lateDays = i.itemStatus === 'ON_SITE' ? overdueDays(i, now) : i.holdoverDays
+      return {
+        ...i,
+        overdue: isLate(i, now),
+        overdueDays: lateDays,
+        suggestedHoldoverFeeKes: i.itemStatus === 'ON_SITE' ? suggestedHoldoverFee(i.monthlyRateSnapshot, lateDays, divisor) : 0,
+        paidMonths: paidThrough(booking, i).months,
+        lockedBy: (i.itemStatus === 'PENDING' && holders.get(i.fleetItemId)) || null,
+      }
+    }),
     upfrontDue: upfrontDue(booking),
     totalRefunded: totalRefunded(booking),
     netPaid: netPaid(booking),
     adjustments: adjustments(booking.items),
-    nextPayment: ['PAID', 'ACTIVE', 'OVERDUE'].includes(booking.status) ? nextPayment(booking, now) : null,
+    nextPayment: ['PAID', 'ACTIVE', 'OVERDUE', 'COMPLETED'].includes(booking.status) ? nextPayment(booking, now) : null,
     quoteAccepted: isAccepted(booking),
     messages: (await messagesOf(booking.id)).map(({ revision, staffUser, ...m }) => ({ ...m, staffUser, revision: revision?.number ?? null })),
     // The client is still looking at the old list, until a revised quote goes out.
@@ -197,9 +208,16 @@ router.post('/:id/items/:itemId/handover', async (req, res) => {
 })
 
 router.post('/:id/items/:itemId/return', async (req, res) => {
-  const { endMeterReading, outcome, blacklistReason, ...condition } = returnSchema.parse(req.body ?? {})
+  const { endMeterReading, outcome, blacklistReason, holdoverAction, holdoverFeeKes, holdoverWaiveReason, ...condition } = returnSchema.parse(req.body ?? {})
   const itemId = itemIdOf(req)
-  const booking = await takeBack(idOf(req), itemId, staffOf(res).id, { endMeterReading, condition, blacklistReason: outcome === 'MAINTENANCE' ? blacklistReason : undefined })
+  const booking = await takeBack(idOf(req), itemId, staffOf(res).id, {
+    endMeterReading,
+    condition,
+    blacklistReason: outcome === 'MAINTENANCE' ? blacklistReason : undefined,
+    holdoverAction,
+    holdoverFeeKes,
+    holdoverWaiveReason,
+  })
   if (booking.status === 'COMPLETED') inBackground(notifyClient('COMPLETED', booking))
   else inBackground(notifyClient('MACHINE_RETURNED', booking, { items: liveItems(booking).filter((i) => i.id === itemId) }))
   res.json(booking)

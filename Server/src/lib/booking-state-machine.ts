@@ -3,7 +3,7 @@ import {
   type PaymentMethod, type QuoteRevision, type Refund, type SwappedUnit,
 } from '@prisma/client'
 import { copy, rules } from '../settings'
-import { netPaid, paidThrough } from './billing'
+import { netPaid, overdueDays, paidThrough, suggestedHoldoverFee } from './billing'
 import { approvalComplianceWarnings, assertComplianceCurrent } from './compliance'
 import { addDays, addMonths, DAY_MS, daysBetween, formatDate, nairobiDay } from './dates'
 import { deliveryLabel } from './delivery'
@@ -570,7 +570,19 @@ export function handOver(bookingId: string, itemId: string, staffUserId: string,
  * Takes one machine back: ON_SITE -> RETURNED. It goes back on the market, or into maintenance if
  * `blacklistReason` is given. The last return completes the booking.
  */
-export function takeBack(bookingId: string, itemId: string, staffUserId: string, input: { endMeterReading: number; condition: Condition; blacklistReason?: string }) {
+export function takeBack(
+  bookingId: string,
+  itemId: string,
+  staffUserId: string,
+  input: {
+    endMeterReading: number
+    condition: Condition
+    blacklistReason?: string
+    holdoverAction?: 'CHARGE' | 'WAIVE'
+    holdoverFeeKes?: number
+    holdoverWaiveReason?: string
+  },
+) {
   return prisma.$transaction(async (tx) => {
     const booking = await lockBooking(tx, bookingId)
     const item = itemOf(booking, itemId)
@@ -581,6 +593,40 @@ export function takeBack(bookingId: string, itemId: string, staffUserId: string,
     await lockUnits(tx, [item.fleetItemId])
     assertMeterNotBackwards('endMeterReading', input.endMeterReading, item.startMeterReading, 'handover reading')
     const now = new Date()
+    const lateDays = overdueDays(item, now)
+    let holdoverDays = 0
+    let holdoverFeeKes = 0
+    let holdoverWaiveReason: string | null = null
+    let suggestedFeeKes = 0
+
+    if (lateDays > 0) {
+      if (!input.holdoverAction) {
+        throw badRequest('This machine is overdue. Choose whether to charge or waive the holdover fee.', 'HOLDOVER_REQUIRED', {
+          holdoverAction: 'Choose whether to charge or waive the holdover fee.',
+        })
+      }
+      holdoverDays = lateDays
+      if (input.holdoverAction === 'WAIVE') {
+        const waiveReason = input.holdoverWaiveReason?.trim()
+        if (!waiveReason) {
+          throw badRequest('Give a reason for waiving the holdover fee.', 'INVALID', {
+            holdoverWaiveReason: 'Give a reason for waiving the holdover fee.',
+          })
+        }
+        holdoverWaiveReason = waiveReason
+      } else {
+        const divisor = booking.breakdownCreditDivisor ?? rules.breakdownCreditDivisor
+        suggestedFeeKes = suggestedHoldoverFee(item.monthlyRateSnapshot, lateDays, divisor)
+        const fee = input.holdoverFeeKes ?? suggestedFeeKes
+        if (!Number.isInteger(fee) || fee < 1) {
+          throw badRequest('Holdover fee must be at least KES 1.', 'INVALID', {
+            holdoverFeeKes: 'Holdover fee must be at least KES 1.',
+          })
+        }
+        holdoverFeeKes = fee
+      }
+    }
+
     await tx.fleetItem.update({
       where: { id: item.fleetItemId },
       data: {
@@ -588,13 +634,35 @@ export function takeBack(bookingId: string, itemId: string, staffUserId: string,
         ...(input.blacklistReason ? { isBlacklisted: true, blacklistReason: input.blacklistReason, blacklistedAt: now } : {}),
       },
     })
-    await tx.bookingItem.update({ where: { id: item.id }, data: { itemStatus: 'RETURNED', endMeterReading: input.endMeterReading, returnCondition: input.condition, returnedAt: now } })
+    await tx.bookingItem.update({
+      where: { id: item.id },
+      data: {
+        itemStatus: 'RETURNED',
+        endMeterReading: input.endMeterReading,
+        returnCondition: input.condition,
+        returnedAt: now,
+        holdoverDays,
+        holdoverFeeKes,
+        holdoverWaiveReason,
+      },
+    })
     const status = statusFrom(liveItems(booking).filter((i) => i.id !== item.id), now)
+    const charged = lateDays > 0 && input.holdoverAction === 'CHARGE'
+    const waived = lateDays > 0 && input.holdoverAction === 'WAIVE'
+    const totalChange = charged
+      ? totals(booking, liveItems(booking).map((i) => (i.id === item.id ? { ...i, holdoverFeeKes } : i)))
+      : null
+    const tell = charged
+      ? `${unitLabel(item.fleetItem)} was returned ${holdoverDays} ${holdoverDays === 1 ? 'day' : 'days'} overdue. A holdover fee of ${formatKes(holdoverFeeKes)}${booking.vatEnabled ? ' (before VAT)' : ''} was added. New total: ${formatKes(totalChange!.totalQuoteAmount!)}.`
+      : waived
+        ? `${unitLabel(item.fleetItem)} was returned ${holdoverDays} ${holdoverDays === 1 ? 'day' : 'days'} overdue. The holdover fee was waived.`
+        : undefined
     const updated = await record(tx, booking, status, {
       action: 'MACHINE_RETURNED',
       staffUserId,
       item,
-      data: statusData(status, now),
+      tell,
+      data: { ...statusData(status, now), ...(totalChange ?? {}) },
       metadata: {
         endMeterReading: input.endMeterReading,
         condition: input.condition,
@@ -602,6 +670,42 @@ export function takeBack(bookingId: string, itemId: string, staffUserId: string,
         releasedTo: input.blacklistReason ? 'MAINTENANCE' : 'CATALOG',
       },
     })
+    if (charged) {
+      await tx.auditLog.create({
+        data: {
+          bookingId,
+          fleetItemId: item.fleetItemId,
+          staffUserId,
+          action: 'HOLDOVER_CHARGED',
+          previousStatus: booking.status,
+          newStatus: status,
+          metadata: {
+            unit: unitLabel(item.fleetItem),
+            holdoverDays,
+            holdoverFeeKes,
+            suggestedFeeKes,
+            previousTotal: booking.totalQuoteAmount,
+            total: totalChange!.totalQuoteAmount,
+          },
+        },
+      })
+    } else if (waived) {
+      await tx.auditLog.create({
+        data: {
+          bookingId,
+          fleetItemId: item.fleetItemId,
+          staffUserId,
+          action: 'HOLDOVER_WAIVED',
+          previousStatus: booking.status,
+          newStatus: status,
+          metadata: {
+            unit: unitLabel(item.fleetItem),
+            holdoverDays,
+            reason: holdoverWaiveReason,
+          },
+        },
+      })
+    }
     if (input.blacklistReason) {
       await tx.fleetOutage.create({
         data: { fleetItemId: item.fleetItemId, reason: input.blacklistReason, source: 'RETURN_MAINTENANCE', startedAt: now, createdById: staffUserId, bookingId },

@@ -297,9 +297,12 @@ model BookingItem {
   startMeterReading Float?
   /// { fuel, tyresOrTracks, hydraulics, notes } as signed for at handover.
   dispatchCondition Json?
-  returnedAt        DateTime?
-  endMeterReading   Float?
-  returnCondition   Json?
+  returnedAt          DateTime?
+  endMeterReading     Float?
+  returnCondition     Json?
+  holdoverDays        Int       @default(0)
+  holdoverFeeKes      Int       @default(0)
+  holdoverWaiveReason String?
 
   /// Staff took this machine off a booking that carried on. Null when the whole booking was closed.
   removedAt DateTime?

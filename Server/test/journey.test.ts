@@ -298,7 +298,7 @@ test('several machines: one quote, one payment, then each is delivered and retur
   await runLeaseExpirySweep()
   assert.equal((await app.call('GET', `/api/bookings/${b.id}`, undefined, admin)).body.status, 'OVERDUE')
   assert.equal((await onItem(b.id, 'handover', handover, 2)).body.status, 'OVERDUE', 'a late machine does not hold up a delivery')
-  assert.equal((await onItem(b.id, 'return', back, 1)).body.status, 'ACTIVE')
+  assert.equal((await onItem(b.id, 'return', { ...back, holdoverAction: 'WAIVE', holdoverWaiveReason: 'Grace window' }, 1)).body.status, 'ACTIVE')
   assert.deepEqual([await availability(tipper), await availability(backhoe)], ['AVAILABLE', 'LEASED'])
 
   assert.equal((await onItem(b.id, 'return', back, 0)).body.status, 'ACTIVE')
@@ -474,7 +474,7 @@ test('the expiry worker reminds once, flags overdue once, and retries a failed s
   assert.equal((await events(far.id)).filter((e) => /EXPIRY|OVERDUE/.test(e)).length, 0)
   const [row] = await query(`SELECT b.status, a."staffUserId", a.metadata->>'automated' AS automated FROM "Booking" b JOIN "AuditLog" a ON a."bookingId" = b.id AND a.action = 'LEASE_OVERDUE' WHERE b.id = $1`, [late.id])
   assert.deepEqual(row, { status: 'OVERDUE', staffUserId: null, automated: 'true' })
-  assert.equal((await onItem(late.id, 'return', back)).status, 200, 'an overdue lease can still be completed')
+  assert.equal((await onItem(late.id, 'return', { ...back, holdoverAction: 'WAIVE', holdoverWaiveReason: 'Grace window' })).status, 200, 'an overdue lease can still be completed')
 
   // Nothing deliverable: the claim is released, so the next sweep tries again and succeeds.
   await query(`UPDATE "BookingItem" SET "endDate" = now() + interval '2 days' WHERE "bookingId" = $1`, [far.id])
@@ -1568,4 +1568,100 @@ test('eTIMS invoice ref PATCH and breakdown credit note ref persist with audit l
   const resolved = await onItem(b.id, 'breakdown/resolve', fixed({ compensation: 'INVOICE_CREDIT', etimsCreditNoteRef: 'CN-BRK-01' }))
   assert.equal(resolved.status, 200)
   assert.equal(resolved.body.items[0].breakdowns[0].etimsCreditNoteRef, 'CN-BRK-01')
+})
+
+test('phase 2b holdover billing: on-time return, required choice, CHARGE default/override, COMPLETED settlement, and WAIVE', async () => {
+  // 1. On-time return succeeds without holdoverAction
+  const onTime = await bookingAt('ACTIVE')
+  const onTimeRes = await onItem(onTime.id, 'return', back)
+  assert.equal(onTimeRes.status, 200)
+  assert.deepEqual(
+    [onTimeRes.body.status, onTimeRes.body.items[0].holdoverDays, onTimeRes.body.items[0].holdoverFeeKes, onTimeRes.body.items[0].holdoverWaiveReason],
+    ['COMPLETED', 0, 0, null],
+  )
+
+  // 2. Overdue return with CHARGE (default fee) on a VAT-enabled booking
+  const chargedDefault = await submit(await addUnit())
+  await quote(chargedDefault.id, 40_000, { applyVat: true })
+  await approve(chargedDefault.id)
+  await act(chargedDefault.id, 'payments', bank(881_600))
+  await onItem(chargedDefault.id, 'handover', handover)
+  // Pay the remaining balance before return so only holdover remains unpaid after return
+  const fullBefore = (await detail(chargedDefault.id)).totalQuoteAmount as number // 2,552,000
+  await act(chargedDefault.id, 'payments', bank(fullBefore - 881_600))
+  await query(`UPDATE "BookingItem" SET "endDate" = now() - interval '3 days' WHERE "bookingId" = $1`, [chargedDefault.id])
+
+  // Missing holdoverAction rejected with 400
+  const missing = await onItem(chargedDefault.id, 'return', back)
+  assert.deepEqual([missing.status, missing.body.code], [400, 'HOLDOVER_REQUIRED'])
+
+  // CHARGE with invalid override (0) rejected with 400
+  const zeroFee = await onItem(chargedDefault.id, 'return', { ...back, holdoverAction: 'CHARGE', holdoverFeeKes: 0 })
+  assert.equal(zeroFee.status, 400)
+  assert.ok(zeroFee.body.fields?.holdoverFeeKes)
+
+  // Check booking detail exposes overdueDays and suggestedHoldoverFeeKes
+  const preDetail = await detail(chargedDefault.id)
+  assert.deepEqual([preDetail.items[0].overdueDays, preDetail.items[0].suggestedHoldoverFeeKes], [3, 72_000])
+
+  const chargedRes = await onItem(chargedDefault.id, 'return', { ...back, holdoverAction: 'CHARGE' })
+  assert.equal(chargedRes.status, 200)
+  // 2,200,000 + 72,000 = 2,272,000 net; VAT 16% = 363,520; total = 2,635,520
+  const expectedTotal = Math.round((2_200_000 + 72_000) * 1.16)
+  assert.deepEqual(
+    [chargedRes.body.status, chargedRes.body.items[0].holdoverDays, chargedRes.body.items[0].holdoverFeeKes, chargedRes.body.totalQuoteAmount, chargedRes.body.vatAmount],
+    ['COMPLETED', 3, 72_000, expectedTotal, Math.round((2_200_000 + 72_000) * 0.16)],
+  )
+  const afterCharge = await detail(chargedDefault.id)
+  assert.equal(afterCharge.adjustments.holdoverFees, 72_000)
+  assert.equal(afterCharge.nextPayment.amountKes, expectedTotal - fullBefore)
+  assert.ok(afterCharge.messages.some((m: { author: string; body: string }) => m.author === 'SYSTEM' && /72,000/.test(m.body) && /3 days overdue/.test(m.body)))
+  const [chargeLog] = await query<{ metadata: Record<string, unknown> }>(
+    `SELECT metadata FROM "AuditLog" WHERE "bookingId" = $1 AND action = 'HOLDOVER_CHARGED'`,
+    [chargedDefault.id],
+  )
+  assert.deepEqual([chargeLog.metadata.holdoverDays, chargeLog.metadata.holdoverFeeKes, chargeLog.metadata.suggestedFeeKes, chargeLog.metadata.total], [3, 72_000, 72_000, expectedTotal])
+
+  // OPERATIONS cannot record settling payment on COMPLETED booking; FINANCE can
+  assert.equal((await act(chargedDefault.id, 'payments', bank(expectedTotal - fullBefore), operations)).status, 403)
+  assert.equal((await act(chargedDefault.id, 'payments', bank(expectedTotal - fullBefore), finance)).status, 200)
+  const settled = await detail(chargedDefault.id)
+  assert.equal(settled.totalQuoteAmount - settled.netPaid, 0)
+  assert.equal(settled.nextPayment, null)
+
+  // 3. Overdue return with CHARGE (custom override) and ADMIN settlement on COMPLETED booking
+  const chargedCustom = await bookingAt('ACTIVE')
+  const customBefore = (await detail(chargedCustom.id)).totalQuoteAmount as number
+  await query(`UPDATE "BookingItem" SET "endDate" = now() - interval '2 days' WHERE "bookingId" = $1`, [chargedCustom.id])
+  const customRes = await onItem(chargedCustom.id, 'return', { ...back, holdoverAction: 'CHARGE', holdoverFeeKes: 50_000 })
+  assert.equal(customRes.status, 200)
+  assert.deepEqual([customRes.body.status, customRes.body.items[0].holdoverDays, customRes.body.items[0].holdoverFeeKes, customRes.body.totalQuoteAmount], ['COMPLETED', 2, 50_000, customBefore + 50_000])
+  assert.equal((await act(chargedCustom.id, 'payments', bank(50_000), admin)).status, 200)
+
+  // Payment on CANCELLED booking is still rejected cleanly with 409
+  const cancelled = await bookingAt('APPROVED')
+  await act(cancelled.id, 'cancel', { reason: 'Client cancelled' }, admin)
+  assert.deepEqual([(await act(cancelled.id, 'payments', bank(10_000), finance)).status, (await act(cancelled.id, 'payments', bank(10_000), finance)).body.code], [409, 'INVALID_TRANSITION'])
+
+  // 4. Overdue return with WAIVE rejects blank reason, succeeds with trimmed reason, keeps total unchanged, logs HOLDOVER_WAIVED
+  const waived = await bookingAt('ACTIVE')
+  const waivedBefore = (await detail(waived.id)).totalQuoteAmount as number
+  await query(`UPDATE "BookingItem" SET "endDate" = now() - interval '4 days' WHERE "bookingId" = $1`, [waived.id])
+  const blankWaive = await onItem(waived.id, 'return', { ...back, holdoverAction: 'WAIVE', holdoverWaiveReason: '   ' })
+  assert.equal(blankWaive.status, 400)
+  assert.ok(blankWaive.body.fields?.holdoverWaiveReason)
+
+  const waivedRes = await onItem(waived.id, 'return', { ...back, holdoverAction: 'WAIVE', holdoverWaiveReason: '  Approved delay  ' })
+  assert.equal(waivedRes.status, 200)
+  assert.deepEqual(
+    [waivedRes.body.status, waivedRes.body.items[0].holdoverDays, waivedRes.body.items[0].holdoverFeeKes, waivedRes.body.items[0].holdoverWaiveReason, waivedRes.body.totalQuoteAmount],
+    ['COMPLETED', 4, 0, 'Approved delay', waivedBefore],
+  )
+  const afterWaive = await detail(waived.id)
+  assert.ok(afterWaive.messages.some((m: { author: string; body: string }) => m.author === 'SYSTEM' && /waived/.test(m.body)))
+  const [waiveLog] = await query<{ metadata: Record<string, unknown> }>(
+    `SELECT metadata FROM "AuditLog" WHERE "bookingId" = $1 AND action = 'HOLDOVER_WAIVED'`,
+    [waived.id],
+  )
+  assert.deepEqual([waiveLog.metadata.holdoverDays, waiveLog.metadata.reason], [4, 'Approved delay'])
 })

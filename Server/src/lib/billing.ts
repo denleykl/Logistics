@@ -1,5 +1,5 @@
-import { addDays, addMonths, nairobiDay } from './dates'
-import { liveItems, withVat, type Line } from './pricing'
+import { addDays, addMonths, daysBetween, nairobiDay } from './dates'
+import { calculateQuote, dailyCredit, liveItems, withVat, type Line } from './pricing'
 
 /**
  * Who has paid for what. Receipts belong to the booking, not to a machine, so every charge on the
@@ -31,12 +31,48 @@ export const totalRefunded = (booking: { refunds?: { amountKes: number }[] }): n
 export const netPaid = (booking: { amountPaid: number | null; refunds?: { amountKes: number }[] }): number =>
   Math.max(0, (booking.amountPaid ?? 0) - totalRefunded(booking))
 
+/** Nairobi calendar days past a machine's end date, excluding any open lessor-fault breakdown hold days. */
+export function overdueDays(
+  item: { endDate: Date | null; breakdowns?: { resolvedAt: Date | null; lessorFault: boolean; reportedAt: Date }[] },
+  now: Date = new Date(),
+): number {
+  if (!item.endDate) return 0
+  const raw = daysBetween(item.endDate, now)
+  if (raw <= 0) return 0
+  const openHold = item.breakdowns?.find((b) => b.resolvedAt === null && b.lessorFault)
+  if (!openHold) return raw
+  const holdStart = openHold.reportedAt > item.endDate ? openHold.reportedAt : item.endDate
+  const holdDays = Math.max(0, daysBetween(holdStart, now))
+  return Math.max(0, raw - holdDays)
+}
+
+/** Suggested whole-KES holdover fee before VAT, using the booking's credit divisor. */
+export function suggestedHoldoverFee(monthlyRateSnapshot: number, days: number, divisor: number): number {
+  if (days <= 0) return 0
+  return dailyCredit(monthlyRateSnapshot, days, divisor)
+}
+
+/** Total holdover fees (before VAT) recorded on live machines in a booking. */
+export const totalHoldover = (booking: { items?: { removedAt?: Date | null; holdoverFeeKes?: number }[] }): number =>
+  (booking.items ?? []).filter((i) => (i.removedAt ?? null) === null).reduce((total, i) => total + (i.holdoverFeeKes ?? 0), 0)
+
 /** Gross paid, refunded, net paid, remaining balance, and overpayment for a booking. */
-export function balanceSummary(booking: { totalQuoteAmount: number | null; amountPaid: number | null; refunds?: { amountKes: number }[] }) {
+export function balanceSummary(booking: {
+  totalQuoteAmount: number | null
+  amountPaid: number | null
+  refunds?: { amountKes: number }[]
+  vatRate?: number | null
+  items?: (Line & { removedAt?: Date | null })[]
+}) {
   const grossPaid = booking.amountPaid ?? 0
   const refunded = totalRefunded(booking)
   const net = Math.max(0, grossPaid - refunded)
-  const total = booking.totalQuoteAmount
+  const total =
+    booking.totalQuoteAmount !== null
+      ? booking.totalQuoteAmount
+      : booking.items
+        ? calculateQuote(booking.items.filter((i) => (i.removedAt ?? null) === null), booking.vatRate ?? null).total
+        : null
   return {
     grossPaid,
     refunded,
@@ -78,7 +114,7 @@ function schedule(booking: BillableBooking) {
   let net = 0
   return chargesOf(booking).map((charge) => {
     net += charge.net
-    return { ...charge, cost: withVat(Math.max(0, net - credits), booking.vatRate) }
+    return { ...charge, netTotal: net, cost: withVat(Math.max(0, net - credits), booking.vatRate) }
   })
 }
 
@@ -92,15 +128,44 @@ export function paidThrough(booking: BillableBooking, item: BillableItem): { mon
 /** What is still missing to cover everything that falls due up to and including this day. */
 export function owedBy(booking: BillableBooking, date: Date): number {
   const day = nairobiDay(date)
-  const due = schedule(booking).filter((c) => c.due === -Infinity || (c.due !== Infinity && nairobiDay(new Date(c.due)) <= day))
-  return Math.max(0, (due.at(-1)?.cost ?? 0) - netPaid(booking))
+  const live = liveItems(booking)
+  const credits = live.flatMap((i) => i.breakdowns).reduce((total, b) => total + b.creditKes, 0)
+  const allReturned = live.length > 0 && live.every((i) => i.returnedAt !== null)
+  const latestReturn = allReturned ? live.map((i) => i.returnedAt!).sort((a, b) => b.getTime() - a.getTime())[0] : null
+  const sched = schedule(booking)
+  const baseNet =
+    allReturned && latestReturn && nairobiDay(latestReturn) <= day
+      ? sched.at(-1)?.netTotal ?? 0
+      : sched.filter((c) => c.due === -Infinity || (c.due !== Infinity && nairobiDay(new Date(c.due)) <= day)).at(-1)?.netTotal ?? 0
+  const holdoverNet = live
+    .filter((i) => (i.holdoverFeeKes ?? 0) > 0 && (i.returnedAt === null || nairobiDay(i.returnedAt) <= day))
+    .reduce((total, i) => total + (i.holdoverFeeKes ?? 0), 0)
+  if (baseNet === 0 && holdoverNet === 0) return 0
+  const dueTotal = withVat(Math.max(0, baseNet + holdoverNet - credits), booking.vatRate)
+  return Math.max(0, dueTotal - netPaid(booking))
 }
 
 /** The next payment to expect, with anything already late included. Null when nothing dated is unpaid. */
 export function nextPayment(booking: BillableBooking, now: Date): { amountKes: number; dueDate: Date; late: boolean } | null {
   const paid = netPaid(booking)
+  const owedNow = owedBy(booking, now)
+  const holdoverDates = liveItems(booking)
+    .filter((i) => (i.holdoverFeeKes ?? 0) > 0 && i.returnedAt !== null)
+    .map((i) => i.returnedAt!)
+    .sort((a, b) => a.getTime() - b.getTime())
+  const earliestHoldover = holdoverDates[0] ?? null
   const next = schedule(booking).find((c) => c.cost > paid)
-  if (!next || next.due === Infinity) return null
-  const dueDate = next.due === -Infinity ? now : new Date(next.due)
-  return { amountKes: owedBy(booking, dueDate > now ? dueDate : now), dueDate, late: nairobiDay(dueDate) < nairobiDay(now) }
+  const nextDate = next && next.due !== Infinity ? (next.due === -Infinity ? now : new Date(next.due)) : null
+
+  if (owedNow > 0 && earliestHoldover && (!nextDate || nairobiDay(earliestHoldover) < nairobiDay(nextDate))) {
+    return { amountKes: owedNow, dueDate: earliestHoldover, late: nairobiDay(earliestHoldover) < nairobiDay(now) }
+  }
+  if (nextDate) {
+    return { amountKes: owedBy(booking, nextDate > now ? nextDate : now), dueDate: nextDate, late: nairobiDay(nextDate) < nairobiDay(now) }
+  }
+  if (owedNow > 0) {
+    const dueDate = earliestHoldover ?? now
+    return { amountKes: owedNow, dueDate, late: nairobiDay(dueDate) < nairobiDay(now) }
+  }
+  return null
 }

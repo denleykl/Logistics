@@ -307,7 +307,7 @@ export function PaymentForm({ booking: b, onDone, secondary }: PrimaryProps) {
     )
   }
   return (
-    <ActionForm title={upfront ? 'Verify the upfront payment' : 'Record a later payment'} submit="Verify payment" busyLabel="Verifying…" action={action} inline={!upfront} secondary={secondary} onSubmit={async () => {
+    <ActionForm title={upfront ? 'Verify the upfront payment' : b.status === 'COMPLETED' ? 'Record settling payment' : 'Record a later payment'} submit="Verify payment" busyLabel="Verifying…" action={action} inline={!upfront} secondary={secondary} onSubmit={async () => {
       await staffSend(`bookings/${b.id}/payments`, 'POST', { method, reference, amountKes: parseNumber(amount), ...(paidAt ? { paidAt } : {}) })
       await onDone()
     }}>
@@ -457,20 +457,74 @@ export function ReturnForm({ booking: b, item, onDone, secondary }: MachineFormP
   const [notes, setNotes] = useState('')
   const [outcome, setOutcome] = useState<'READY' | 'MAINTENANCE' | ''>('')
   const [blacklistReason, setBlacklistReason] = useState('')
+  const lateDays = item.overdueDays ?? (item.endDate ? Math.max(0, daysBetween(item.endDate, new Date())) : 0)
+  const divisor = b.breakdownCreditDivisor ?? b.currentRules.breakdownCreditDivisor
+  const suggestedFee = item.suggestedHoldoverFeeKes ?? (lateDays > 0 ? Math.round((item.monthlyRateSnapshot / divisor) * lateDays) : 0)
+  const [holdoverAction, setHoldoverAction] = useState<'CHARGE' | 'WAIVE'>('CHARGE')
+  const [holdoverFee, setHoldoverFee] = useState(suggestedFee > 0 ? commas(suggestedFee) : '')
+  const [holdoverWaiveReason, setHoldoverWaiveReason] = useState('')
   const { fleetItem: unit } = item
   const last = b.items.every((i) => i.id === item.id || i.itemStatus === 'RETURNED')
   const balance = (b.totalQuoteAmount ?? 0) - b.netPaid
+  const parsedFee = parseNumber(holdoverFee)
+  const feeWithVat = parsedFee > 0 && b.vatRate !== null ? parsedFee + Math.round(parsedFee * b.vatRate) : parsedFee
   const option = (value: 'READY' | 'MAINTENANCE', text: string) => (
     <label className={`flex items-center gap-3 border-[1.5px] bg-white px-3 py-2.5 font-medium ${outcome === value ? 'border-ink' : 'border-line'}`}>
       <input type="radio" name="outcome" checked={outcome === value} onChange={() => setOutcome(value)} className="size-5 shrink-0 accent-ink" />{text}
     </label>
   )
+  const holdoverOption = (value: 'CHARGE' | 'WAIVE', text: string) => (
+    <label className={`flex items-center gap-3 border-[1.5px] bg-white px-3 py-2.5 font-medium ${holdoverAction === value ? 'border-ink' : 'border-line'}`}>
+      <input type="radio" name="holdoverAction" checked={holdoverAction === value} onChange={() => setHoldoverAction(value)} className="size-5 shrink-0 accent-ink" />{text}
+    </label>
+  )
   return (
     <ActionForm title={`Take back the ${unit.name}`} submit={last ? 'Record return and close' : 'Record return'} busyLabel="Recording…" action={action} disabled={!outcome} secondary={secondary} onSubmit={async () => {
-      await staffSend(`bookings/${b.id}/items/${item.id}/return`, 'POST', { ...values, hydraulics: values.hydraulics || undefined, endMeterReading: reading(values.endMeterReading), notes, outcome, blacklistReason })
+      await staffSend(`bookings/${b.id}/items/${item.id}/return`, 'POST', {
+        ...values,
+        hydraulics: values.hydraulics || undefined,
+        endMeterReading: reading(values.endMeterReading),
+        notes,
+        outcome,
+        blacklistReason,
+        ...(lateDays > 0
+          ? {
+              holdoverAction,
+              ...(holdoverAction === 'CHARGE'
+                ? { holdoverFeeKes: parsedFee }
+                : { holdoverWaiveReason: holdoverWaiveReason.trim() }),
+            }
+          : {}),
+      })
       await onDone()
     }}>
       {last && balance > 0 && <Notice tone="warning"><span className="tabular">{kes(balance)}</span> of the quote has no recorded payment.</Notice>}
+      {lateDays > 0 && (
+        <div className="space-y-3 border-[1.5px] border-amber bg-white p-3.5">
+          <p className="tabular text-[0.9375rem] font-semibold text-amber-text">
+            {days(lateDays)} overdue · Suggested holdover fee: {kes(suggestedFee)}{b.vatEnabled ? ' (before VAT)' : ''}
+          </p>
+          <fieldset className="grid gap-3 sm:grid-cols-2">
+            <legend className="sr-only">Holdover fee decision</legend>
+            {holdoverOption('CHARGE', 'Charge holdover fee')}
+            {holdoverOption('WAIVE', 'Waive fee')}
+          </fieldset>
+          {fieldErrors.holdoverAction && <p className="text-sm font-medium text-red">{fieldErrors.holdoverAction}</p>}
+          {holdoverAction === 'CHARGE' ? (
+            <Field
+              label={b.vatEnabled ? 'Holdover fee (KES, before VAT)' : 'Holdover fee (KES)'}
+              hint={b.vatEnabled && parsedFee > 0 ? `Adds ${kes(feeWithVat)} total including ${percent(b.vatRate ?? 0)} VAT.` : 'Whole Kenyan Shillings.'}
+              error={fieldErrors.holdoverFeeKes}
+            >
+              <input {...amountProps} value={holdoverFee} onChange={(e) => setHoldoverFee(e.target.value)} />
+            </Field>
+          ) : (
+            <Field label="Reason for waiving fee" error={fieldErrors.holdoverWaiveReason}>
+              <input value={holdoverWaiveReason} onChange={(e) => setHoldoverWaiveReason(e.target.value)} placeholder="Approved grace period for site access delay" />
+            </Field>
+          )}
+        </div>
+      )}
       <ConditionFields item={item} meterName="endMeterReading" meterHint={item.startMeterReading === null ? undefined : `Was ${meter(item.startMeterReading, unit.meterUnit)}`} atDelivery={item.dispatchCondition} value={values} onChange={(name, value) => setValues((v) => ({ ...v, [name]: value }))} errors={fieldErrors} />
       <fieldset className="grid gap-3 sm:grid-cols-2">
         <legend className="sr-only">What happens to it next</legend>

@@ -11,24 +11,29 @@ export interface Line {
   monthlyRateSnapshot: number
   durationMonths: number
   mobilizationFee: number | null
+  holdoverFeeKes?: number
   breakdowns?: { creditKes: number; transportKes: number }[]
 }
 
 /** The machines that count: everything except those staff took off a booking that carried on. */
 export const liveItems = <T extends { removedAt: Date | null }>(booking: { items: T[] }) => booking.items.filter((i) => i.removedAt === null)
 
-/** What breakdowns changed on the bill, before VAT: rent credited, and transport the client has to cover. */
+/** What breakdowns and overdue returns changed on the bill, before VAT: rent credited, replacement transport, and holdover fees. */
 export const adjustments = (lines: Line[]) => {
   const logs = lines.flatMap((l) => l.breakdowns ?? [])
-  return { credits: sum(logs, (b) => b.creditKes), replacementTransport: sum(logs, (b) => b.transportKes) }
+  return {
+    credits: sum(logs, (b) => b.creditKes),
+    replacementTransport: sum(logs, (b) => b.transportKes),
+    holdoverFees: sum(lines, (l) => l.holdoverFeeKes ?? 0),
+  }
 }
 
-/** Adds up every machine and any breakdown adjustments, then applies VAT once to the lot. */
+/** Adds up every machine and any breakdown/holdover adjustments, then applies VAT once to the lot. */
 export function calculateQuote(lines: Line[], vatRate: number | null) {
   const rental = sum(lines, (l) => l.monthlyRateSnapshot * l.durationMonths)
   const mobilization = sum(lines, (l) => l.mobilizationFee ?? 0)
-  const { credits, replacementTransport } = adjustments(lines)
-  const net = rental + mobilization + replacementTransport - credits
+  const { credits, replacementTransport, holdoverFees } = adjustments(lines)
+  const net = rental + mobilization + replacementTransport + holdoverFees - credits
   const total = withVat(net, vatRate)
   return { rental, mobilization, vatAmount: vatRate === null ? null : total - net, total }
 }

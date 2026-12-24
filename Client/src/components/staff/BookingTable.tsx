@@ -43,7 +43,7 @@ function KeyDate({ b, now }: { b: BookingRow; now: number }) {
   const ends = nextEnd(b)
   // Late from the moment it ends, even before the next automatic check marks the booking overdue.
   if (ends && time(ends) < now) {
-    return <><span className="font-semibold text-red">{days(Math.max(1, Math.floor((now - time(ends)) / DAY)))} overdue</span><br /><span className="text-muted">Ended {date(ends)}</span></>
+    return <><span className="font-semibold text-red">{days(Math.max(1, daysBetween(ends, new Date(now))))} overdue</span><br /><span className="text-muted">Ended {date(ends)}</span></>
   }
   const broken = b.items.flatMap((i) => i.breakdowns).map((log) => log.reportedAt).sort()[0]
   if (broken) return <><span className="font-semibold text-red">Breakdown open</span><br /><span className="text-muted">{days(Math.max(1, daysBetween(broken, new Date(now))))}</span></>
@@ -54,6 +54,9 @@ function KeyDate({ b, now }: { b: BookingRow; now: number }) {
   if (b.status === 'ACTIVE' && ends) {
     const left = daysTo(ends)
     return <>{b.items.length > 1 ? 'Next ends' : 'Ends'} {date(ends)}<br /><span className={left <= 7 ? 'font-semibold text-amber-text' : 'text-muted'}>{days(left)} left</span></>
+  }
+  if (b.status === 'COMPLETED' && b.totalQuoteAmount !== null && b.totalQuoteAmount > (b.netPaid ?? b.amountPaid ?? 0)) {
+    return <><span className="font-semibold text-amber-text">Balance due</span><br /><span className="text-muted">{kes(b.totalQuoteAmount - (b.netPaid ?? b.amountPaid ?? 0))}</span></>
   }
   if (b.status === 'COMPLETED' || b.status === 'REJECTED' || b.status === 'CANCELLED') return <span className="text-muted">Requested<br />{date(b.createdAt)}</span>
   if (b.quoteAccepted) return <><span className="font-semibold text-emerald">Accepted</span><br /><span className="text-muted">Ready to approve</span></>
