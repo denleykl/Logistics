@@ -14,6 +14,7 @@ export interface Line {
   duration?: number
   monthlyRateSnapshot: number
   dailyRateSnapshot?: number | null
+  fleetItem?: { dailyRateKes?: number | null } | object
   durationMonths: number
   mobilizationFee: number | null
   holdoverFeeKes?: number
@@ -24,10 +25,14 @@ export const lineUnit = (l: Pick<Line, 'leaseUnit'>): LeaseUnit => l.leaseUnit ?
 export const lineDuration = (l: Pick<Line, 'duration' | 'durationMonths'>): number => l.duration ?? l.durationMonths
 
 /** Hire subtotal for one line (before mobilization and VAT), applying the monthly cap on daily hires. */
-export function lineHire(l: Pick<Line, 'leaseUnit' | 'duration' | 'durationMonths' | 'monthlyRateSnapshot' | 'dailyRateSnapshot'>) {
+export function lineHire(l: Pick<Line, 'leaseUnit' | 'duration' | 'durationMonths' | 'monthlyRateSnapshot' | 'dailyRateSnapshot' | 'fleetItem'>) {
   const duration = lineDuration(l)
   if (lineUnit(l) === 'DAYS') {
-    const rawHire = (l.dailyRateSnapshot ?? 0) * duration
+    const fallbackDaily =
+      l.fleetItem && 'dailyRateKes' in l.fleetItem && typeof l.fleetItem.dailyRateKes === 'number'
+        ? l.fleetItem.dailyRateKes
+        : 0
+    const rawHire = (l.dailyRateSnapshot ?? fallbackDaily) * duration
     const monthlyCapApplied = rawHire > l.monthlyRateSnapshot
     return { rawHire, hireSubtotal: Math.min(rawHire, l.monthlyRateSnapshot), monthlyCapApplied }
   }

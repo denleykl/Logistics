@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { balanceSummary, netPaid, nextPayment, overdueDays, owedBy, paidThrough, suggestedHoldoverFee, totalHoldover, totalRefunded, type BillableBooking, type BillableItem } from '../src/lib/billing'
+import { balanceSummary, bookingDueBreakdown, netPaid, nextPayment, overdueDays, owedBy, paidThrough, suggestedHoldoverFee, totalHoldover, totalRefunded, type BillableBooking, type BillableItem } from '../src/lib/billing'
 import { addInclusiveDays, addMonths, daysBetween, inclusiveDays, nairobiDay, parseNairobiDay } from '../src/lib/dates'
 import { normalizeKenyanPhone } from '../src/lib/phone'
 import { calculateQuote, lineHire, upfrontDue } from '../src/lib/pricing'
 import { poolConfig } from '../src/lib/prisma-config'
+import { snapshotOf, whatChanged } from '../src/lib/quote-revisions'
 
 test('phone numbers become +254', () => {
   for (const input of ['0712345678', '712345678', '254712345678', '+254712345678', '0712 345 678', '(0712) 345-678']) {
@@ -294,4 +295,118 @@ test('daily pricing applies monthly cap, 100% upfront, mixed DAYS + MONTHS total
   assert.equal(suggestedHoldoverFee(720_000, 3, 30, { leaseUnit: 'DAYS', dailyRateSnapshot: 40_000 }), 120_000)
   assert.equal(suggestedHoldoverFee(720_000, 3, 30, { leaseUnit: 'DAYS', dailyRateSnapshot: null }), 72_000)
   assert.equal(suggestedHoldoverFee(720_000, 3, 30, { leaseUnit: 'MONTHS', dailyRateSnapshot: 40_000 }), 72_000)
+
+  // Null dailyRateSnapshot on DAYS falls back to fleetItem.dailyRateKes when available
+  const fallbackDaily = {
+    leaseUnit: 'DAYS' as const,
+    duration: 3,
+    durationMonths: 0,
+    monthlyRateSnapshot: 720_000,
+    dailyRateSnapshot: null,
+    fleetItem: { dailyRateKes: 40_000 },
+    mobilizationFee: 10_000,
+    removedAt: null,
+  }
+  assert.deepEqual(lineHire(fallbackDaily), { rawHire: 120_000, hireSubtotal: 120_000, monthlyCapApplied: false })
+  assert.equal(calculateQuote([fallbackDaily], null).total, 130_000)
+  assert.equal(upfrontDue({ vatRate: null, items: [fallbackDaily] }), 130_000)
+})
+
+test('bookingDueBreakdown allocates payments before selecting daysLate dates for holdovers and cancelled bookings', () => {
+  const now = parseNairobiDay('2027-02-10')!
+  const itemA: BillableItem = {
+    id: 'a',
+    monthlyRateSnapshot: 300_000,
+    durationMonths: 1,
+    mobilizationFee: 10_000,
+    removedAt: null,
+    activatedAt: parseNairobiDay('2026-12-05'),
+    returnedAt: parseNairobiDay('2027-01-10'),
+    holdoverFeeKes: 20_000,
+    breakdowns: [],
+  }
+  const itemB: BillableItem = {
+    id: 'b',
+    monthlyRateSnapshot: 300_000,
+    durationMonths: 2,
+    mobilizationFee: 10_000,
+    removedAt: null,
+    activatedAt: parseNairobiDay('2027-01-05'),
+    returnedAt: null,
+    holdoverFeeKes: 0,
+    breakdowns: [],
+  }
+
+  // Upfronts (620,000) + Item A holdover (20,000 due 2027-01-10) are ALREADY PAID;
+  // only Item B Month 2 (300,000 due 2027-02-05) is unpaid -> daysLate must be 5, not 31.
+  const paidHoldover = bookingDueBreakdown(
+    { status: 'ACTIVE', vatRate: null, totalQuoteAmount: 940_000, amountPaid: 640_000, items: [itemA, itemB] },
+    now,
+  )
+  assert.equal(paidHoldover.dueNowKes, 300_000)
+  assert.equal(paidHoldover.daysLate, 5)
+
+  // If Item A holdover is only partially paid (630,000 < 640,000), daysLate stays 31 from 2027-01-10.
+  const unpaidHoldover = bookingDueBreakdown(
+    { status: 'ACTIVE', vatRate: null, totalQuoteAmount: 940_000, amountPaid: 630_000, items: [itemA, itemB] },
+    now,
+  )
+  assert.equal(unpaidHoldover.dueNowKes, 310_000)
+  assert.equal(unpaidHoldover.daysLate, 31)
+
+  // Same check with 16% VAT: upfronts + Item A holdover = withVat(640_000, 0.16) = 742_400 paid -> only Feb 5 unpaid (5 days late)
+  const paidHoldoverVat = bookingDueBreakdown(
+    { status: 'ACTIVE', vatRate: VAT, totalQuoteAmount: Math.round(940_000 * 1.16), amountPaid: Math.round(640_000 * 1.16), items: [itemA, itemB] },
+    now,
+  )
+  assert.equal(paidHoldoverVat.dueNowKes, Math.round(300_000 * 1.16))
+  assert.equal(paidHoldoverVat.daysLate, 5)
+
+  // Cancelled booking: activated Jan 1 (300,000 upfront PAID), breakdown transport resolved Jan 25 (25,000 UNPAID).
+  // daysLate on Feb 10 must be 16 (from Jan 25), not 40 (from Jan 1).
+  const cancelledItem: BillableItem = {
+    id: 'c1',
+    monthlyRateSnapshot: 300_000,
+    durationMonths: 1,
+    mobilizationFee: 0,
+    removedAt: null,
+    activatedAt: parseNairobiDay('2027-01-01'),
+    returnedAt: parseNairobiDay('2027-01-26'),
+    holdoverFeeKes: 0,
+    breakdowns: [{ creditKes: 0, transportKes: 25_000, daysAdded: 0, resolvedAt: parseNairobiDay('2027-01-25') }],
+  }
+  const cancelled = bookingDueBreakdown(
+    { status: 'CANCELLED', vatRate: null, totalQuoteAmount: 325_000, amountPaid: 300_000, items: [cancelledItem] },
+    now,
+  )
+  assert.equal(cancelled.eligible, true)
+  assert.equal(cancelled.dueNowKes, 25_000)
+  assert.equal(cancelled.daysLate, 16)
+})
+
+test('whatChanged reports monthly cap changes on capped daily hires even when daily rate is unchanged', () => {
+  const baseLine = {
+    id: 'item-1',
+    leaseUnit: 'DAYS' as const,
+    duration: 20,
+    durationMonths: 0,
+    monthlyRateSnapshot: 720_000,
+    dailyRateSnapshot: 45_000,
+    mobilizationFee: 30_000,
+    removedAt: null,
+    startDate: parseNairobiDay('2027-02-01'),
+    deliveryLabel: 'Delivery',
+    fleetItem: { name: 'CAT 320', registrationOrAssetCode: 'KAA 001A' },
+  }
+  const terms = { vatRate: null, deliveryBasis: 'ONE_WAY' as const, breakdownCreditDivisor: 30 }
+  const before = snapshotOf([baseLine], terms)
+  const after = snapshotOf([{ ...baseLine, monthlyRateSnapshot: 650_000 }], terms)
+  const changes = whatChanged(before, after)
+  assert.ok(changes.some((c) => c === 'Monthly cap: KES 650,000, was KES 720,000.'), `expected monthly cap diff in ${JSON.stringify(changes)}`)
+  assert.ok(!changes.some((c) => /Daily rate/i.test(c)))
+
+  // Uncapped daily hire: changing monthlyRate without cap applying does not emit a monthly cap diff
+  const uncappedBefore = snapshotOf([{ ...baseLine, duration: 3, monthlyRateSnapshot: 720_000 }], terms)
+  const uncappedAfter = snapshotOf([{ ...baseLine, duration: 3, monthlyRateSnapshot: 650_000 }], terms)
+  assert.deepEqual(whatChanged(uncappedBefore, uncappedAfter), [])
 })

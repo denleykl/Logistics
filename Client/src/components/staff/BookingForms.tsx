@@ -694,9 +694,17 @@ export function ResolveForm({ booking: b, item, onDone, secondary }: MachineForm
   const set = (name: string, value: string) => setValues((v) => ({ ...v, [name]: value }))
 
   const lost = Math.max(1, resolvedOn ? daysBetween(open.reportedAt, resolvedOn) : 1)
-  const credit = item.leaseUnit === 'DAYS' && item.dailyRateSnapshot
-    ? Math.min(item.dailyRateSnapshot * lost, item.hireSubtotal ?? item.monthlyRateSnapshot)
+  const credited = item.breakdowns.reduce((sum, log) => sum + log.creditKes, 0)
+  const hireSubtotal = item.hireSubtotal ?? previewLineHire({
+    leaseUnit: item.leaseUnit,
+    monthlyRate: item.monthlyRateSnapshot,
+    dailyRate: item.dailyRateSnapshot,
+    duration: item.duration ?? item.durationMonths,
+  }).hireSubtotal
+  const rawCredit = item.leaseUnit === 'DAYS' && item.dailyRateSnapshot
+    ? item.dailyRateSnapshot * lost
     : Math.round((item.monthlyRateSnapshot / b.breakdownCreditDivisor!) * lost)
+  const credit = Math.min(rawCredit, Math.max(0, hireSubtotal - credited))
   const choice = (on: boolean, pick: () => void, text: string) => <button type="button" aria-pressed={on} onClick={pick} className="btn btn-plain btn-sm aria-pressed:border-ink">{text}</button>
 
   return (

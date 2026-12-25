@@ -1,5 +1,6 @@
 'use client'
 
+import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSite } from '@/components/site/SiteProvider'
@@ -53,9 +54,7 @@ export default function Finance() {
   const [exporting, setExporting] = useState<'ledger' | 'balances' | null>(null)
   const latest = useRef(0)
 
-  const load = useCallback(async (start: string, end: string) => {
-    const reqId = ++latest.current
-    setLoading(true)
+  const load = useCallback(async (start: string, end: string, reqId: number) => {
     try {
       const data = await staffSend<FinanceReport>(`reports/finance?${new URLSearchParams({ from: start, to: end })}`)
       if (reqId !== latest.current) return
@@ -69,13 +68,28 @@ export default function Finance() {
   }, [])
 
   useEffect(() => {
-    if (!from || !to) return
-    if (from > to) {
-      setError('Start date cannot be after end date.')
-      return
+    const reqId = ++latest.current
+    if (!from || !to) {
+      setLoading(false)
+      setError('')
+      return () => {
+        latest.current += 1
+      }
     }
-    const timer = setTimeout(() => void load(from, to), 0)
-    return () => clearTimeout(timer)
+    if (from > to) {
+      setLoading(false)
+      setError('Start date cannot be after end date.')
+      return () => {
+        latest.current += 1
+      }
+    }
+    setLoading(true)
+    setError('')
+    const timer = setTimeout(() => void load(from, to, reqId), 0)
+    return () => {
+      latest.current += 1
+      clearTimeout(timer)
+    }
   }, [from, to, load])
 
   function applyPreset(id: PresetId) {
@@ -123,6 +137,9 @@ export default function Finance() {
     { id: 'ytd', label: 'YTD' },
   ]
 
+  const rangeMismatch = Boolean(report && (report.range.from !== from || report.range.to !== to))
+  const invalidRange = !from || !to || from > to
+
   return (
     <div className="space-y-8">
       {/* 1. Header bar: date range, presets, and CSV exports */}
@@ -132,10 +149,10 @@ export default function Finance() {
           <p className="mt-1 text-muted">Collections, balances due, cash flow, fleet utilisation, and downtime.</p>
         </div>
         <div className="flex flex-wrap items-end gap-3">
-          <button type="button" disabled={exporting !== null || from > to} onClick={() => void downloadCsv('ledger')} className="btn btn-plain btn-sm">
+          <button type="button" disabled={exporting !== null || invalidRange} onClick={() => void downloadCsv('ledger')} className="btn btn-plain btn-sm">
             {exporting === 'ledger' ? 'Exporting…' : 'Export Ledger CSV'}
           </button>
-          <button type="button" disabled={exporting !== null || from > to} onClick={() => void downloadCsv('balances')} className="btn btn-dark btn-sm">
+          <button type="button" disabled={exporting !== null || invalidRange} onClick={() => void downloadCsv('balances')} className="btn btn-dark btn-sm">
             {exporting === 'balances' ? 'Exporting…' : 'Export Balances CSV'}
           </button>
         </div>
@@ -179,9 +196,20 @@ export default function Finance() {
 
       {error && <Notice tone="error">{error}</Notice>}
       {loading && !report && <p role="status" className="py-10 text-muted">Loading finance report…</p>}
+      {loading && report && (
+        <p role="status" className="border border-line bg-paper px-4 py-2.5 text-sm text-muted">
+          Updating report for <span className="tabular font-semibold text-ink">{from}</span> to <span className="tabular font-semibold text-ink">{to}</span>…{' '}
+          Figures below still show <span className="tabular font-semibold text-ink">{report.range.from}</span> to <span className="tabular font-semibold text-ink">{report.range.to}</span>.
+        </p>
+      )}
+      {!loading && report && rangeMismatch && (
+        <Notice tone="warning">
+          Showing figures from the previous range (<span className="tabular font-semibold">{report.range.from}</span> to <span className="tabular font-semibold">{report.range.to}</span>).
+        </Notice>
+      )}
 
       {report && (
-        <>
+        <div aria-busy={loading} className={loading ? 'space-y-8 opacity-60 transition-opacity' : 'space-y-8'}>
           {/* 2. KPI strip (5 plain figures) */}
           <section aria-label="Key figures" className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
             <div className="border border-line bg-white p-4">
@@ -232,10 +260,14 @@ export default function Finance() {
                   <tbody>
                     {report.unpaidBalances.map((row) => {
                       const names = clientNames({ clientName: row.clientName, companyName: row.companyName })
+                      const bookingHref = `/staff?booking=${row.bookingId}`
                       return (
                         <tr
                           key={row.bookingId}
-                          onClick={() => router.push(`/staff?booking=${row.bookingId}`)}
+                          onClick={(e) => {
+                            if ((e.target as HTMLElement).closest('a, button')) return
+                            router.push(bookingHref)
+                          }}
                           className="cursor-pointer hover:bg-paper"
                         >
                           <td>
@@ -252,7 +284,9 @@ export default function Finance() {
                             )}
                           </td>
                           <td data-label="Ref" className="whitespace-nowrap">
-                            <span className="link font-bold">{row.referenceCode}</span>
+                            <Link href={bookingHref} onClick={(e) => e.stopPropagation()} className="link font-bold">
+                              {row.referenceCode}
+                            </Link>
                           </td>
                           <td data-label="Status">
                             <StatusPill status={row.status} />
@@ -468,7 +502,7 @@ export default function Finance() {
               </div>
             </div>
           </section>
-        </>
+        </div>
       )}
     </div>
   )

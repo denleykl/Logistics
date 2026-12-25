@@ -187,7 +187,7 @@ export function csvCell(value: string | number | null | undefined, options?: { n
   if (value === null || value === undefined) return ''
   if (typeof value === 'number' || options?.numeric) return String(value)
   let s = String(value)
-  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`
+  if (/^(?:[=+\-@\t\r\n]|\s+[=+\-@])/.test(s)) s = `'${s}`
   return /[",\r\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s
 }
 

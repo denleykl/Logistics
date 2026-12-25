@@ -84,8 +84,13 @@ export function whatChanged(before: Snapshot, after: Snapshot): string[] {
     }
     const about = after.machines.length > 1 || before.machines.length > 1 ? `${now.plate}, ` : ''
     const line = (label: string, from: string, to: string) => say(about ? about + label : label.charAt(0).toUpperCase() + label.slice(1), from, to)
+    const isCapped = (m: SnapshotMachine) =>
+      m.monthlyCapApplied ?? ((m.dailyRate ?? 0) * (m.duration ?? m.durationMonths) > m.monthlyRate)
     if ((now.leaseUnit ?? 'MONTHS') === 'DAYS' && (old.leaseUnit ?? 'MONTHS') === 'DAYS') {
       line('daily rate', formatKes(old.dailyRate ?? 0), formatKes(now.dailyRate ?? 0))
+      if (isCapped(old) || isCapped(now)) {
+        line('monthly cap', formatKes(old.monthlyRate), formatKes(now.monthlyRate))
+      }
     } else {
       line('monthly rate', formatKes(old.monthlyRate), formatKes(now.monthlyRate))
     }

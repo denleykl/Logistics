@@ -796,6 +796,9 @@ export function extendLease(bookingId: string, itemId: string, staffUserId: stri
     if (item.endDate?.getTime() !== input.endDate.getTime()) throw conflict('This lease has changed since you opened it. Check the new end date before extending it.', 'LEASE_CHANGED')
     const now = new Date()
     if (item.leaseUnit === 'DAYS') {
+      if (input.months !== undefined) {
+        throw badRequest('Daily leases can only be extended in days.', 'INVALID', { months: 'Daily leases can only be extended in days.' })
+      }
       if (input.days === undefined) {
         throw badRequest('Choose how many days to add.', 'INVALID', { days: 'Choose how many days to add.' })
       }
@@ -815,6 +818,9 @@ export function extendLease(bookingId: string, itemId: string, staffUserId: stri
         data: total,
         metadata: { days: input.days, leaseUnit: 'DAYS', previousEndDate: input.endDate.toISOString(), endDate: change.endDate.toISOString(), previousTotal: booking.totalQuoteAmount, total: total.totalQuoteAmount },
       })
+    }
+    if (input.days !== undefined) {
+      throw badRequest('Monthly leases can only be extended in months.', 'INVALID', { days: 'Monthly leases can only be extended in months.' })
     }
     if (input.months === undefined) {
       throw badRequest('Choose how many months to add.', 'INVALID', { months: 'Choose how many months to add.' })

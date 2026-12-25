@@ -1710,6 +1710,19 @@ test('phase 3 daily short-term hire lifecycle: monthly cap, 100% upfront, expiry
   const expectedTotal = Math.round(750_000 * 1.16)
   assert.equal(quotedRes.body.totalQuoteAmount, expectedTotal)
 
+  // Revising only the monthly cap (720,000 -> 700,000 -> back to 720,000) records the monthly cap diff in revision changes
+  const capReduced = await act(b.id, 'quote', {
+    items: [{ id: requested.items[0].id, dailyRate: 45_000, monthlyRate: 700_000, mobilizationFee: 30_000 }],
+    applyVat: true,
+  })
+  assert.equal(capReduced.status, 200)
+  const capChanges = capReduced.body.revisions.at(-1).changes as string[]
+  assert.ok(capChanges.some((c: string) => c === 'Monthly cap: KES 700,000, was KES 720,000.'), `expected monthly cap change in ${JSON.stringify(capChanges)}`)
+  assert.equal((await act(b.id, 'quote', {
+    items: [{ id: requested.items[0].id, dailyRate: 45_000, monthlyRate: 720_000, mobilizationFee: 30_000 }],
+    applyVat: true,
+  })).status, 200)
+
   // Public tracking exposes monthlyCapApplied and 100% upfrontDue
   const tracked = (await app.call('GET', `/api/quote/${b.ref}`, undefined, { 'x-tracking-key': b.key })).body
   assert.deepEqual(
@@ -1731,13 +1744,34 @@ test('phase 3 daily short-term hire lifecycle: monthly cap, 100% upfront, expiry
   assert.equal(inclusiveDays(new Date(handedItem.activatedAt), new Date(handedItem.endDate)), 20)
   assert.equal(handedItem.paidThroughDate, handedItem.endDate)
 
-  // 7. Extend DAYS item by 5 days (20 -> 25 days, still capped at monthly rate -> total unchanged; reject going past 29)
+  // 7. Extend DAYS item by 5 days (20 -> 25 days, still capped at monthly rate -> total unchanged; reject cross-unit months and > 29 days)
+  const crossUnitDays = await onItem(b.id, 'extend', { months: 1, endDate: handedItem.endDate })
+  assert.equal(crossUnitDays.status, 400)
+  const afterCrossUnitDays = (await app.call('GET', `/api/bookings/${b.id}`, undefined, admin)).body
+  assert.deepEqual([afterCrossUnitDays.items[0].duration, afterCrossUnitDays.items[0].endDate, afterCrossUnitDays.totalQuoteAmount], [20, handedItem.endDate, expectedTotal])
+
   const tooFar = await onItem(b.id, 'extend', { days: 10, endDate: handedItem.endDate })
   assert.deepEqual([tooFar.status, tooFar.body.code], [400, 'MAX_DAYS_EXCEEDED'])
   const extended = await onItem(b.id, 'extend', { days: 5, endDate: handedItem.endDate })
   assert.equal(extended.status, 200)
   assert.equal(extended.body.items[0].duration, 25)
   assert.equal(inclusiveDays(new Date(extended.body.items[0].activatedAt), new Date(extended.body.items[0].endDate)), 25)
+
+  // Also verify extending a MONTHS item with days is rejected before any mutation
+  const monthlyBooking = await submit([{ fleetItemId: monthlyOnly, startDate: start, durationMonths: 2 }])
+  assert.equal((await quote(monthlyBooking.id, 10_000)).status, 200)
+  assert.equal((await approve(monthlyBooking.id)).status, 200)
+  assert.equal((await act(monthlyBooking.id, 'payments', bank(510_000))).body.booking.status, 'PAID')
+  const monthlyActive = await onItem(monthlyBooking.id, 'handover', handover)
+  assert.equal(monthlyActive.status, 200)
+  const monthlyBefore = monthlyActive.body.items[0]
+  const crossUnitMonths = await onItem(monthlyBooking.id, 'extend', { days: 3, endDate: monthlyBefore.endDate })
+  assert.equal(crossUnitMonths.status, 400)
+  const monthlyAfter = (await app.call('GET', `/api/bookings/${monthlyBooking.id}`, undefined, admin)).body
+  assert.deepEqual(
+    [monthlyAfter.items[0].duration, monthlyAfter.items[0].durationMonths, monthlyAfter.items[0].endDate, monthlyAfter.totalQuoteAmount],
+    [2, 2, monthlyBefore.endDate, monthlyActive.body.totalQuoteAmount],
+  )
 
   // 8. Expiry worker skips PAYMENT_REMINDER and PAYMENT_LATE for DAYS items, sends EXPIRY_REMINDER for >1-day hires, and alerts LEASE_OVERDUE
   // Move paidThroughDate into past to prove PAYMENT_REMINDER / PAYMENT_LATE never fire for DAYS items

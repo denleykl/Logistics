@@ -218,6 +218,27 @@ test('bookings & fleet operational attention counts, filters, compliance status,
 
   const onlyDueNow = await app.call('GET', '/api/bookings?attention=due_now', undefined, operations)
   assert.deepEqual(onlyDueNow.body.items.map((b: { id: string }) => b.id), [expiredHold.id])
+
+  // Combined q + attention=due_now must preserve the search predicate (never overwrite search.OR)
+  const secondHoldUnit = await addUnit({ name: 'Second Hold Grader', category: 'EARTHMOVING', insuranceExpiry: farDay, inspectionExpiry: farDay })
+  const secondDueHold = await submit(secondHoldUnit, { clientName: 'Samuel Kiprop', companyName: 'Eldoret Quarries Ltd' })
+  await quote(secondDueHold.id)
+  await approve(secondDueHold.id)
+
+  const allDueNow = await app.call('GET', '/api/bookings?attention=due_now', undefined, operations)
+  assert.equal(allDueNow.body.attention.dueNowBalances, 2)
+  assert.equal(allDueNow.body.items.length, 2)
+
+  const matchedDueNow = await app.call('GET', '/api/bookings?q=Eldoret&attention=due_now', undefined, operations)
+  assert.equal(matchedDueNow.status, 200)
+  assert.equal(matchedDueNow.body.attention.dueNowBalances, 1)
+  assert.deepEqual(matchedDueNow.body.items.map((b: { id: string }) => b.id), [secondDueHold.id])
+  assert.equal(matchedDueNow.body.items[0].dueNowKes, 650_000)
+
+  const unmatchedDueNow = await app.call('GET', '/api/bookings?q=NoSuchClientXYZ&attention=due_now', undefined, operations)
+  assert.equal(unmatchedDueNow.status, 200)
+  assert.equal(unmatchedDueNow.body.attention.dueNowBalances, 0)
+  assert.deepEqual(unmatchedDueNow.body.items, [])
 })
 
 test('finance report: unpaid split, ex-VAT 6-month revenue attribution, SwappedUnit utilisation, downtime ranking, and cash flow bucketing', async () => {
@@ -518,15 +539,17 @@ test('CSV exports: headers, chronological ledger rows, balances rows, and formul
   assert.equal(csvCell('@HYPERLINK("x")'), `"'@HYPERLINK(""x"")"`)
   assert.equal(csvCell('\tbad'), "'\tbad")
   assert.equal(csvCell('\rbad'), "\"'\rbad\"")
+  assert.equal(csvCell('\n=1+1'), "\"'\n=1+1\"")
+  assert.equal(csvCell(' =1+1'), "' =1+1")
   assert.equal(csvCell('Acme, "Kenya" Ltd'), '"Acme, ""Kenya"" Ltd"')
   assert.equal(csvCell(-25_000), '-25000', 'numeric columns must NOT be prefixed with quote')
   assert.equal(csvCell(-25_000, { numeric: true }), '-25000')
 
-  // Inject formula-like text into an existing booking's clientName and eTIMS ref to verify end-to-end CSV escaping
+  // Inject formula-like text (including leading LF) into an existing booking to verify end-to-end CSV escaping
   const today = parseNairobiDay(nairobiDay(new Date()))!
   const rangeFrom = nairobiDay(addDays(today, -20))
   const rangeTo = nairobiDay(addDays(today, -1))
-  await query(`UPDATE "Booking" SET "clientName" = '=HYPERLINK("http://evil")', "etimsInvoiceRef" = '+INV-1' WHERE "clientName" = 'Amina Hassan'`)
+  await query(`UPDATE "Booking" SET "clientName" = '=HYPERLINK("http://evil")', "companyName" = E'\n=1+1', "etimsInvoiceRef" = '+INV-1' WHERE "clientName" = 'Amina Hassan'`)
 
   const ledgerRes = await fetch(app.base + `/api/reports/finance/export.csv?type=ledger&from=${rangeFrom}&to=${rangeTo}`, { headers: finance })
   assert.equal(ledgerRes.status, 200)
@@ -537,7 +560,8 @@ test('CSV exports: headers, chronological ledger rows, balances rows, and formul
   assert.equal(ledgerLines[0], 'Date,Type,Booking Ref,Client,Company,Method,Reference,eTIMS Ref,Amount (KES)')
   // Chronological: payment (420000 on rangeFrom), then refund (-25000 on today-5), then payment (25000 on today-4)
   assert.ok(ledgerLines.some((l) => l.includes(',PAYMENT,') && l.endsWith(',420000')))
-  assert.ok(ledgerLines.some((l) => l.includes(',REFUND,') && l.includes(`"'=HYPERLINK(""http://evil"")"` ) && l.endsWith(',-25000')), `refund row should sanitize clientName and keep numeric -25000 intact: ${ledgerText}`)
+  assert.ok(ledgerText.includes(`"'=HYPERLINK(""http://evil"")","'\n=1+1"`), `ledger CSV should neutralize formula and leading-LF fields: ${ledgerText}`)
+  assert.ok(ledgerLines.some((l) => l.includes(',REFUND,') && l.endsWith(',-25000')), `refund row should keep numeric -25000 intact: ${ledgerText}`)
 
   const balancesRes = await fetch(app.base + `/api/reports/finance/export.csv?type=balances&from=${rangeFrom}&to=${rangeTo}`, { headers: finance })
   assert.equal(balancesRes.status, 200)
@@ -549,7 +573,8 @@ test('CSV exports: headers, chronological ledger rows, balances rows, and formul
     balanceLines[0],
     'Booking Ref,Client,Company,Client Phone,Status,Total Quoted (KES),Gross Paid (KES),Refunded (KES),Net Paid (KES),Due Now (KES),Not Yet Due (KES),Days Late,Holdover Fee (KES),eTIMS Invoice Ref',
   )
-  assert.ok(balanceLines.some((l) => l.includes(`"'=HYPERLINK(""http://evil"")"` ) && l.includes("'+254711222333") && l.includes("'+INV-1")))
+  assert.ok(balancesText.includes(`"'=HYPERLINK(""http://evil"")","'\n=1+1",'+254711222333`), `balances CSV should neutralize formula and leading-LF fields: ${balancesText}`)
+  assert.ok(balancesText.includes("'+INV-1"))
   assert.ok(!balancesText.includes('Quoted Only'), 'unaccepted quote must not appear in balances CSV')
   assert.ok(!balancesText.includes('Cancelled Only'), 'cancelled booking without due charges must not appear in balances CSV')
 })

@@ -272,16 +272,60 @@ export function bookingDueBreakdown(booking: DueBreakdownBooking, now: Date = ne
         holdoverFeeKes,
       }
     }
-    const dates: Date[] = []
-    for (const item of incurred) {
-      if ((item.holdoverFeeKes ?? 0) > 0 && item.returnedAt && nairobiDay(item.returnedAt) <= today) dates.push(item.returnedAt)
-      for (const b of item.breakdowns) {
-        if (b.transportKes > 0 && b.resolvedAt && nairobiDay(b.resolvedAt) <= today) dates.push(b.resolvedAt)
+    const activatedCredits = activated.flatMap((i) => i.breakdowns).reduce((sum, b) => sum + b.creditKes, 0)
+    const extraCredits = nonActivated.flatMap((i) => i.breakdowns).reduce((sum, b) => sum + b.creditKes, 0)
+    const activatedAllReturned = activated.length > 0 && activated.every((i) => i.returnedAt !== null)
+    const activatedLatestReturn = activatedAllReturned ? activated.map((i) => i.returnedAt!).sort((a, b) => b.getTime() - a.getTime())[0] : null
+    const activatedById = new Map(activated.map((i) => [i.id, i]))
+    const cancelledCharges: { bucket: 'activated' | 'extra'; priority: 0 | 1; orderTime: number; lateDate: Date; net: number }[] = []
+
+    if (activated.length > 0) {
+      for (const c of chargesOf({ ...booking, items: activated })) {
+        if (c.net <= 0) continue
+        if (c.due === -Infinity) {
+          const d = activatedById.get(c.itemId)!.activatedAt!
+          cancelledCharges.push({ bucket: 'activated', priority: 0, orderTime: d.getTime(), lateDate: d, net: c.net })
+        } else if (c.due !== Infinity) {
+          const d = new Date(c.due)
+          if (nairobiDay(d) <= today) cancelledCharges.push({ bucket: 'activated', priority: 1, orderTime: c.due, lateDate: d, net: c.net })
+        } else if (activatedAllReturned && activatedLatestReturn && nairobiDay(activatedLatestReturn) <= today) {
+          cancelledCharges.push({ bucket: 'activated', priority: 1, orderTime: activatedLatestReturn.getTime(), lateDate: activatedLatestReturn, net: c.net })
+        }
       }
-      if (item.activatedAt) dates.push(item.activatedAt)
+      for (const item of activated) {
+        if ((item.holdoverFeeKes ?? 0) > 0 && (item.returnedAt === null || nairobiDay(item.returnedAt) <= today)) {
+          const d = item.returnedAt ?? now
+          cancelledCharges.push({ bucket: 'activated', priority: 1, orderTime: d.getTime(), lateDate: d, net: item.holdoverFeeKes! })
+        }
+      }
     }
-    dates.sort((a, b) => a.getTime() - b.getTime())
-    const earliest = dates[0] ?? now
+
+    for (const item of nonActivated) {
+      if ((item.holdoverFeeKes ?? 0) > 0 && (item.returnedAt === null || nairobiDay(item.returnedAt) <= today)) {
+        const d = item.returnedAt ?? now
+        cancelledCharges.push({ bucket: 'extra', priority: 1, orderTime: d.getTime(), lateDate: d, net: item.holdoverFeeKes! })
+      }
+      for (const b of item.breakdowns) {
+        if (b.transportKes > 0 && b.resolvedAt && nairobiDay(b.resolvedAt) <= today) {
+          cancelledCharges.push({ bucket: 'extra', priority: 1, orderTime: b.resolvedAt.getTime(), lateDate: b.resolvedAt, net: b.transportKes })
+        }
+      }
+    }
+
+    cancelledCharges.sort((a, b) => a.priority - b.priority || (a.orderTime === b.orderTime ? 0 : a.orderTime < b.orderTime ? -1 : 1))
+    let actNet = 0
+    let extNet = 0
+    let earliest: Date | null = null
+    for (const charge of cancelledCharges) {
+      if (charge.bucket === 'activated') actNet += charge.net
+      else extNet += charge.net
+      const actGross = actNet > 0 ? withVat(Math.max(0, actNet - activatedCredits), booking.vatRate) : 0
+      const extGross = extNet > 0 ? withVat(Math.max(0, extNet - extraCredits), booking.vatRate) : 0
+      if (actGross + extGross > netPaidKes) {
+        if (!earliest || charge.lateDate.getTime() < earliest.getTime()) earliest = charge.lateDate
+      }
+    }
+    const earliestDue = earliest ?? now
     return {
       eligible: true,
       totalChargesKes: owedAsOfTodayKes,
@@ -291,7 +335,7 @@ export function bookingDueBreakdown(booking: DueBreakdownBooking, now: Date = ne
       owedAsOfTodayKes,
       dueNowKes,
       notYetDueKes: 0,
-      daysLate: Math.max(0, daysBetween(earliest, now)),
+      daysLate: Math.max(0, daysBetween(earliestDue, now)),
       holdoverFeeKes,
     }
   }
@@ -316,29 +360,42 @@ export function bookingDueBreakdown(booking: DueBreakdownBooking, now: Date = ne
     }
   }
 
-  const sched = schedule(booking)
-  const firstUnpaid = sched.find((c) => c.cost > netPaidKes && (c.due === -Infinity || (c.due !== Infinity && nairobiDay(new Date(c.due)) <= today)))
-  const schedDate = firstUnpaid
-    ? firstUnpaid.due === -Infinity
-      ? booking.holdExpiresAt && nairobiDay(booking.holdExpiresAt) < today
-        ? booking.holdExpiresAt
-        : now
-      : new Date(firstUnpaid.due)
-    : null
-
-  const holdoverDates = live
-    .filter((i) => (i.holdoverFeeKes ?? 0) > 0 && i.returnedAt !== null && nairobiDay(i.returnedAt) <= today)
-    .map((i) => i.returnedAt!)
-    .sort((a, b) => a.getTime() - b.getTime())
-  const earliestHoldover = holdoverDates[0] ?? null
-
+  const credits = live.flatMap((i) => i.breakdowns).reduce((total, b) => total + b.creditKes, 0)
   const allReturned = live.length > 0 && live.every((i) => i.returnedAt !== null)
   const latestReturn = allReturned ? live.map((i) => i.returnedAt!).sort((a, b) => b.getTime() - a.getTime())[0] : null
   const returnDate = latestReturn && nairobiDay(latestReturn) <= today ? latestReturn : null
+  const upfrontLateDate = booking.holdExpiresAt && nairobiDay(booking.holdExpiresAt) < today ? booking.holdExpiresAt : now
 
-  const candidates = [schedDate, earliestHoldover].filter((d): d is Date => d !== null)
-  candidates.sort((a, b) => a.getTime() - b.getTime())
-  const earliestDue = candidates[0] ?? returnDate ?? now
+  const dueCharges: { priority: 0 | 1; orderTime: number; lateDate: Date; net: number }[] = []
+  for (const c of chargesOf(booking)) {
+    if (c.net <= 0) continue
+    if (c.due === -Infinity) {
+      dueCharges.push({ priority: 0, orderTime: -Infinity, lateDate: upfrontLateDate, net: c.net })
+    } else if (c.due !== Infinity) {
+      const d = new Date(c.due)
+      if (nairobiDay(d) <= today) dueCharges.push({ priority: 1, orderTime: c.due, lateDate: d, net: c.net })
+    } else if (returnDate) {
+      dueCharges.push({ priority: 1, orderTime: returnDate.getTime(), lateDate: returnDate, net: c.net })
+    }
+  }
+  for (const item of live) {
+    if ((item.holdoverFeeKes ?? 0) > 0 && (item.returnedAt === null || nairobiDay(item.returnedAt) <= today)) {
+      const d = item.returnedAt ?? now
+      dueCharges.push({ priority: 1, orderTime: d.getTime(), lateDate: d, net: item.holdoverFeeKes! })
+    }
+  }
+
+  dueCharges.sort((a, b) => a.priority - b.priority || (a.orderTime === b.orderTime ? 0 : a.orderTime < b.orderTime ? -1 : 1))
+  let runningNet = 0
+  let earliestUnpaid: Date | null = null
+  for (const charge of dueCharges) {
+    runningNet += charge.net
+    const cumulativeGross = withVat(Math.max(0, runningNet - credits), booking.vatRate)
+    if (cumulativeGross > netPaidKes) {
+      if (!earliestUnpaid || charge.lateDate.getTime() < earliestUnpaid.getTime()) earliestUnpaid = charge.lateDate
+    }
+  }
+  const earliestDue = earliestUnpaid ?? returnDate ?? now
 
   return {
     eligible: true,

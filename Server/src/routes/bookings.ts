@@ -45,8 +45,7 @@ router.get('/', async (req, res) => {
       }
     : {}
 
-  const dueCandidateWhere: Prisma.BookingWhereInput = {
-    ...search,
+  const dueStatusWhere: Prisma.BookingWhereInput = {
     OR: [
       { status: { in: PAYABLE_STATUSES } },
       {
@@ -65,6 +64,7 @@ router.get('/', async (req, res) => {
       },
     ],
   }
+  const dueCandidateWhere: Prisma.BookingWhereInput = contains ? { AND: [search, dueStatusWhere] } : dueStatusWhere
 
   const [groups, expiredHolds, dueCandidates] = await Promise.all([
     prisma.booking.groupBy({ by: ['status'], where: search, _count: true }),
@@ -128,7 +128,7 @@ router.get('/', async (req, res) => {
           orderBy: [{ position: 'asc' }, { id: 'asc' }],
           include: {
             fleetItem: { select: { id: true, name: true, registrationOrAssetCode: true, category: true } },
-            breakdowns: { where: { resolvedAt: null }, select: { reportedAt: true, lessorFault: true } },
+            breakdowns: { select: { reportedAt: true, lessorFault: true, creditKes: true, transportKes: true, daysAdded: true, resolvedAt: true } },
           },
         },
         revisions: { orderBy: { number: 'desc' }, take: 1, select: { number: true, acceptedAt: true, acceptanceEndedAt: true } },
@@ -145,9 +145,15 @@ router.get('/', async (req, res) => {
   res.json({
     items: items.map(({ revisions, messages, refunds, ...b }) => ({
       ...b,
+      items: b.items.map(({ breakdowns, ...item }) => ({
+        ...item,
+        breakdowns: breakdowns
+          .filter((bd) => bd.resolvedAt === null)
+          .map(({ reportedAt, lessorFault }) => ({ reportedAt, lessorFault })),
+      })),
       totalRefunded: totalRefunded({ refunds }),
       netPaid: netPaid({ amountPaid: b.amountPaid, refunds }),
-      dueNowKes: dueNowById.get(b.id) ?? 0,
+      dueNowKes: bookingDueBreakdown({ ...b, refunds }, now).dueNowKes,
       quoteAccepted: b.status === 'QUOTED' && isAccepted({ revisions }),
       awaitingReply: isAwaitingReply(messages),
     })),

@@ -193,28 +193,49 @@ export default function Bookings() {
 
       {error && <Notice tone="error" className="mb-5">{error}</Notice>}
       {!ready && !error && <p role="status" className="py-10 text-muted">Loading bookings…</p>}
-      {ready && ready.groups.length === 0 && (
-        <div className="bg-white px-6 py-14 text-center">
-          <p className="title text-lg">
-            {attention
-              ? `No ${ATTENTION_FILTERS.find((f) => f.id === attention)?.label.toLowerCase()} right now`
-              : query
-                ? 'No bookings found'
-                : single
-                  ? `No ${statuses[single].toLowerCase()} bookings`
-                  : VIEWS[view].empty}
-          </p>
-          <p className="mt-1 text-muted">
-            {attention
-              ? 'Everything in this attention queue is clear.'
-              : query
-                ? 'Try a reference, company name, number plate or payment receipt.'
-                : view === 'open'
-                  ? 'New quote requests from the website appear here.'
-                  : 'Bookings move here as their status changes.'}
-          </p>
-        </div>
-      )}
+      {ready && ready.groups.length === 0 && (() => {
+        const attentionLabel = attention ? ATTENTION_FILTERS.find((f) => f.id === attention)?.label.toLowerCase() : null
+        return (
+          <div className="bg-white px-6 py-14 text-center">
+            <p className="title text-lg">
+              {query && attentionLabel
+                ? `No matching ${attentionLabel} bookings found`
+                : attentionLabel
+                  ? `No ${attentionLabel} right now`
+                  : query
+                    ? 'No bookings found'
+                    : single
+                      ? `No ${statuses[single].toLowerCase()} bookings`
+                      : VIEWS[view].empty}
+            </p>
+            <p className="mt-1 text-muted">
+              {query && attentionLabel
+                ? `No bookings in “${attentionLabel}” matched “${query}”.`
+                : attentionLabel
+                  ? 'Everything in this attention queue is clear.'
+                  : query
+                    ? 'Try a reference, company name, number plate or payment receipt.'
+                    : view === 'open'
+                      ? 'New quote requests from the website appear here.'
+                      : 'Bookings move here as their status changes.'}
+            </p>
+            {query && attentionLabel && (
+              <div className="mt-4">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch('')
+                    navigate({ q: null, page: null })
+                  }}
+                  className="btn btn-plain btn-sm"
+                >
+                  Clear search
+                </button>
+              </div>
+            )}
+          </div>
+        )
+      })()}
       {ready && ready.groups.length > 0 && (
         <BookingTable
           groups={ready.groups}
