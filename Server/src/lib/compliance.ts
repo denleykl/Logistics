@@ -65,3 +65,18 @@ export function approvalComplianceWarnings(
 export function isExpiringWithinWindow(expiry: Date | null, now = new Date(), windowDays = COMPLIANCE_ALERT_DAYS): boolean {
   return expiry !== null && nairobiDay(expiry) <= nairobiDay(addDays(now, windowDays))
 }
+
+export type ComplianceStatus = 'EXPIRED' | 'EXPIRING_SOON' | 'OK'
+
+/** Overall document status for a unit as of today (Nairobi): expired, expiring within 14 days, or OK. */
+export function complianceStatus(
+  unit: Pick<FleetItem, 'insuranceExpiry' | 'inspectionExpiry'>,
+  now = new Date(),
+  windowDays = COMPLIANCE_ALERT_DAYS,
+): ComplianceStatus {
+  if (expiredDocuments(unit, now).length > 0) return 'EXPIRED'
+  if (isExpiringWithinWindow(unit.insuranceExpiry, now, windowDays) || isExpiringWithinWindow(unit.inspectionExpiry, now, windowDays)) {
+    return 'EXPIRING_SOON'
+  }
+  return 'OK'
+}

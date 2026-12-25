@@ -149,8 +149,8 @@ export function paidThrough(booking: BillableBooking, item: BillableItem): { mon
   return { months, date: item.activatedAt && monthEnd(item, item.activatedAt, months) }
 }
 
-/** What is still missing to cover everything that falls due up to and including this day. */
-export function owedBy(booking: BillableBooking, date: Date): number {
+/** Total gross amount (with VAT) that falls due up to and including this Nairobi day. */
+export function owedTotalBy(booking: BillableBooking, date: Date): number {
   const day = nairobiDay(date)
   const live = liveItems(booking)
   const credits = live.flatMap((i) => i.breakdowns).reduce((total, b) => total + b.creditKes, 0)
@@ -165,8 +165,247 @@ export function owedBy(booking: BillableBooking, date: Date): number {
     .filter((i) => (i.holdoverFeeKes ?? 0) > 0 && (i.returnedAt === null || nairobiDay(i.returnedAt) <= day))
     .reduce((total, i) => total + (i.holdoverFeeKes ?? 0), 0)
   if (baseNet === 0 && holdoverNet === 0) return 0
-  const dueTotal = withVat(Math.max(0, baseNet + holdoverNet - credits), booking.vatRate)
-  return Math.max(0, dueTotal - netPaid(booking))
+  return withVat(Math.max(0, baseNet + holdoverNet - credits), booking.vatRate)
+}
+
+/** What is still missing to cover everything that falls due up to and including this day. */
+export function owedBy(booking: BillableBooking, date: Date): number {
+  return Math.max(0, owedTotalBy(booking, date) - netPaid(booking))
+}
+
+const PAYABLE_BOOKING_STATUSES = new Set(['APPROVED', 'PAID', 'ACTIVE', 'OVERDUE', 'COMPLETED'])
+
+export interface DueBreakdownBooking<T extends BillableItem = BillableItem> extends BillableBooking<T> {
+  status: string
+  totalQuoteAmount: number | null
+  holdExpiresAt?: Date | null
+  declinedByClientAt?: Date | null
+  approvedAt?: Date | null
+  paidAt?: Date | null
+  createdAt?: Date
+}
+
+export interface BookingDueBreakdown {
+  eligible: boolean
+  totalChargesKes: number
+  grossPaidKes: number
+  refundedKes: number
+  netPaidKes: number
+  owedAsOfTodayKes: number
+  dueNowKes: number
+  notYetDueKes: number
+  daysLate: number
+  holdoverFeeKes: number
+}
+
+const hasIncurredCancelledCharge = (item: BillableItem) =>
+  item.activatedAt !== null || (item.holdoverFeeKes ?? 0) > 0 || item.breakdowns.some((b) => b.transportKes > 0 && b.resolvedAt !== null)
+
+/**
+ * Splits a booking's unpaid balance into `dueNowKes` (already due as of `now` in Nairobi) and
+ * `notYetDueKes` (remaining future instalments/charges), plus `daysLate` since the earliest unpaid due date.
+ * Unaccepted quotes (`PENDING_REVIEW`, `QUOTED`) and `REJECTED`/`CANCELLED` bookings are excluded unless a
+ * cancelled booking still carries incurred charges already due.
+ */
+export function bookingDueBreakdown(booking: DueBreakdownBooking, now: Date = new Date()): BookingDueBreakdown {
+  const grossPaidKes = booking.amountPaid ?? 0
+  const refundedKes = totalRefunded(booking)
+  const netPaidKes = Math.max(0, grossPaidKes - refundedKes)
+  const live = liveItems(booking)
+  const holdoverFeeKes = totalHoldover(booking)
+  const today = nairobiDay(now)
+
+  if (!PAYABLE_BOOKING_STATUSES.has(booking.status)) {
+    if (booking.status !== 'CANCELLED' || booking.declinedByClientAt != null) {
+      return {
+        eligible: false,
+        totalChargesKes: booking.totalQuoteAmount ?? 0,
+        grossPaidKes,
+        refundedKes,
+        netPaidKes,
+        owedAsOfTodayKes: 0,
+        dueNowKes: 0,
+        notYetDueKes: 0,
+        daysLate: 0,
+        holdoverFeeKes,
+      }
+    }
+    const incurred = live.filter(hasIncurredCancelledCharge)
+    if (incurred.length === 0) {
+      return {
+        eligible: false,
+        totalChargesKes: booking.totalQuoteAmount ?? 0,
+        grossPaidKes,
+        refundedKes,
+        netPaidKes,
+        owedAsOfTodayKes: 0,
+        dueNowKes: 0,
+        notYetDueKes: 0,
+        daysLate: 0,
+        holdoverFeeKes,
+      }
+    }
+    const activated = incurred.filter((i) => i.activatedAt !== null)
+    const nonActivated = incurred.filter((i) => i.activatedAt === null)
+    const activatedOwed = activated.length > 0 ? owedTotalBy({ ...booking, items: activated }, now) : 0
+    const extraNet = nonActivated.reduce(
+      (sum, i) =>
+        sum +
+        (i.holdoverFeeKes ?? 0) +
+        i.breakdowns.filter((b) => b.transportKes > 0 && b.resolvedAt !== null && nairobiDay(b.resolvedAt) <= today).reduce((s, b) => s + b.transportKes, 0) -
+        i.breakdowns.reduce((s, b) => s + b.creditKes, 0),
+      0,
+    )
+    const owedAsOfTodayKes = activatedOwed + (extraNet > 0 ? withVat(extraNet, booking.vatRate) : 0)
+    const dueNowKes = Math.max(0, owedAsOfTodayKes - netPaidKes)
+    if (dueNowKes === 0) {
+      return {
+        eligible: false,
+        totalChargesKes: owedAsOfTodayKes,
+        grossPaidKes,
+        refundedKes,
+        netPaidKes,
+        owedAsOfTodayKes,
+        dueNowKes: 0,
+        notYetDueKes: 0,
+        daysLate: 0,
+        holdoverFeeKes,
+      }
+    }
+    const dates: Date[] = []
+    for (const item of incurred) {
+      if ((item.holdoverFeeKes ?? 0) > 0 && item.returnedAt && nairobiDay(item.returnedAt) <= today) dates.push(item.returnedAt)
+      for (const b of item.breakdowns) {
+        if (b.transportKes > 0 && b.resolvedAt && nairobiDay(b.resolvedAt) <= today) dates.push(b.resolvedAt)
+      }
+      if (item.activatedAt) dates.push(item.activatedAt)
+    }
+    dates.sort((a, b) => a.getTime() - b.getTime())
+    const earliest = dates[0] ?? now
+    return {
+      eligible: true,
+      totalChargesKes: owedAsOfTodayKes,
+      grossPaidKes,
+      refundedKes,
+      netPaidKes,
+      owedAsOfTodayKes,
+      dueNowKes,
+      notYetDueKes: 0,
+      daysLate: Math.max(0, daysBetween(earliest, now)),
+      holdoverFeeKes,
+    }
+  }
+
+  const totalChargesKes = live.length > 0 ? Math.max(0, calculateQuote(live, booking.vatRate).total) : Math.max(0, booking.totalQuoteAmount ?? 0)
+  const owedAsOfTodayKes = owedTotalBy(booking, now)
+  const dueNowKes = Math.max(0, owedAsOfTodayKes - netPaidKes)
+  const notYetDueKes = Math.max(0, totalChargesKes - Math.max(owedAsOfTodayKes, netPaidKes))
+
+  if (dueNowKes === 0) {
+    return {
+      eligible: true,
+      totalChargesKes,
+      grossPaidKes,
+      refundedKes,
+      netPaidKes,
+      owedAsOfTodayKes,
+      dueNowKes: 0,
+      notYetDueKes,
+      daysLate: 0,
+      holdoverFeeKes,
+    }
+  }
+
+  const sched = schedule(booking)
+  const firstUnpaid = sched.find((c) => c.cost > netPaidKes && (c.due === -Infinity || (c.due !== Infinity && nairobiDay(new Date(c.due)) <= today)))
+  const schedDate = firstUnpaid
+    ? firstUnpaid.due === -Infinity
+      ? booking.holdExpiresAt && nairobiDay(booking.holdExpiresAt) < today
+        ? booking.holdExpiresAt
+        : now
+      : new Date(firstUnpaid.due)
+    : null
+
+  const holdoverDates = live
+    .filter((i) => (i.holdoverFeeKes ?? 0) > 0 && i.returnedAt !== null && nairobiDay(i.returnedAt) <= today)
+    .map((i) => i.returnedAt!)
+    .sort((a, b) => a.getTime() - b.getTime())
+  const earliestHoldover = holdoverDates[0] ?? null
+
+  const allReturned = live.length > 0 && live.every((i) => i.returnedAt !== null)
+  const latestReturn = allReturned ? live.map((i) => i.returnedAt!).sort((a, b) => b.getTime() - a.getTime())[0] : null
+  const returnDate = latestReturn && nairobiDay(latestReturn) <= today ? latestReturn : null
+
+  const candidates = [schedDate, earliestHoldover].filter((d): d is Date => d !== null)
+  candidates.sort((a, b) => a.getTime() - b.getTime())
+  const earliestDue = candidates[0] ?? returnDate ?? now
+
+  return {
+    eligible: true,
+    totalChargesKes,
+    grossPaidKes,
+    refundedKes,
+    netPaidKes,
+    owedAsOfTodayKes,
+    dueNowKes,
+    notYetDueKes,
+    daysLate: Math.max(0, daysBetween(earliestDue, now)),
+    holdoverFeeKes,
+  }
+}
+
+/**
+ * Ex-VAT management revenue (hire + mobilization + holdover) for one live item falling due
+ * within `[fromDay, toDay]` (inclusive Nairobi YYYY-MM-DD strings) according to `billing.ts` due dates.
+ */
+export function itemRevenueDueInRange(
+  booking: DueBreakdownBooking,
+  item: BillableItem,
+  fromDay: string,
+  toDay: string,
+): number {
+  if (item.removedAt !== null) return 0
+  const inRange = (d: Date | null | undefined) => {
+    if (!d) return false
+    const day = nairobiDay(d)
+    return day >= fromDay && day <= toDay
+  }
+
+  if (!PAYABLE_BOOKING_STATUSES.has(booking.status)) {
+    if (booking.status !== 'CANCELLED' || booking.declinedByClientAt != null || !hasIncurredCancelledCharge(item)) return 0
+    return (item.holdoverFeeKes ?? 0) > 0 && inRange(item.returnedAt) ? (item.holdoverFeeKes ?? 0) : 0
+  }
+
+  const live = liveItems(booking)
+  const allReturned = live.length > 0 && live.every((i) => i.returnedAt !== null)
+  const latestReturn = allReturned ? live.map((i) => i.returnedAt!).sort((a, b) => b.getTime() - a.getTime())[0] : null
+  const upfrontDate = item.activatedAt ?? booking.approvedAt ?? booking.paidAt ?? booking.createdAt ?? null
+
+  let revenue = 0
+  if (lineUnit(item) === 'DAYS') {
+    const upfront = lineHire(item).hireSubtotal + (item.mobilizationFee ?? 0)
+    if (inRange(upfrontDate)) revenue += upfront
+  } else {
+    const count = lineDuration(item)
+    for (let n = 0; n < count; n++) {
+      if (n === 0) {
+        if (inRange(upfrontDate)) revenue += item.monthlyRateSnapshot + (item.mobilizationFee ?? 0)
+      } else if (item.activatedAt) {
+        const starts = monthEnd(item, item.activatedAt, n)
+        if (item.returnedAt && starts.getTime() >= item.returnedAt.getTime()) {
+          if (allReturned && inRange(latestReturn)) revenue += item.monthlyRateSnapshot
+        } else if (inRange(starts)) {
+          revenue += item.monthlyRateSnapshot
+        }
+      }
+    }
+  }
+
+  if ((item.holdoverFeeKes ?? 0) > 0 && inRange(item.returnedAt)) {
+    revenue += item.holdoverFeeKes!
+  }
+
+  return revenue
 }
 
 /** The next payment to expect, with anything already late included. Null when nothing dated is unpaid. */

@@ -5,18 +5,25 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSite } from '@/components/site/SiteProvider'
 import Notice from '@/components/ui/Notice'
 import { staffSend } from '@/lib/request'
-import type { BookingList, BookingStatus } from '@/lib/types'
+import type { BookingAttentionCounts, BookingList, BookingStatus } from '@/lib/types'
 import BookingDrawer from './BookingDrawer'
 import BookingTable, { type BookingGroup } from './BookingTable'
 import { CLOSED, countOf, viewOf, VIEWS, type ViewId } from './bookingViews'
 
 const REFRESH_MS = 30_000
+type AttentionFilter = 'overdue' | 'expired_holds' | 'due_now'
+const ATTENTION_FILTERS: { id: AttentionFilter; label: string; countKey: keyof BookingAttentionCounts }[] = [
+  { id: 'overdue', label: 'Overdue', countKey: 'overdueBookings' },
+  { id: 'expired_holds', label: 'Expired holds', countKey: 'expiredHolds' },
+  { id: 'due_now', label: 'Due now balances', countKey: 'dueNowBalances' },
+]
 
 interface Loaded {
   /** Identifies the filter these rows belong to, so rows from the previous one are never shown. */
   key: string
   groups: BookingGroup[]
   counts: BookingList['counts']
+  attention: BookingAttentionCounts
   total: number
   pages: number
   now: number
@@ -29,14 +36,17 @@ export default function Bookings() {
   const { statuses } = useSite().labels
   const statusParam = params.get('status')
   const status = statusParam && statusParam in statuses ? (statusParam as BookingStatus) : null
+  const attentionParam = params.get('attention')
+  const attention: AttentionFilter | null =
+    attentionParam === 'overdue' || attentionParam === 'expired_holds' || attentionParam === 'due_now' ? attentionParam : null
   const viewParam = params.get('view')
   const view: ViewId = status ? viewOf(status) : viewParam && viewParam in VIEWS ? (viewParam as ViewId) : 'open'
   const query = params.get('q') ?? ''
   const page = Number(params.get('page')) || 1
   const openId = params.get('booking')
   // Closed work is looked up, not triaged, so it shows one status at a time.
-  const single = query ? null : (status ?? (view === 'closed' ? 'COMPLETED' : null))
-  const key = `${query}|${single ?? view}|${page}`
+  const single = query || attention ? null : (status ?? (view === 'closed' ? 'COMPLETED' : null))
+  const key = `${query}|${attention ?? ''}|${single ?? view}|${page}`
 
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [error, setError] = useState('')
@@ -59,20 +69,28 @@ export default function Bookings() {
     const request = ++latest.current
     const fetchList = (filter: Record<string, string>) => staffSend<BookingList>(`bookings?${new URLSearchParams({ page: String(page), ...filter })}`)
     try {
-      // Search looks through every booking. A view loads each of its statuses, so one busy status cannot push out another.
-      const lists = query
-        ? [await fetchList({ q: query })]
-        : await Promise.all((single ? [single] : VIEWS[view].statuses).map((s) => fetchList({ status: s })))
+      // Search and attention filters fetch one filtered page across statuses.
+      const lists = attention
+        ? [await fetchList({ attention, ...(query ? { q: query } : {}) })]
+        : query
+          ? [await fetchList({ q: query })]
+          : await Promise.all((single ? [single] : VIEWS[view].statuses).map((s) => fetchList({ status: s })))
       if (request !== latest.current) return // A newer filter has been chosen since.
       const order = Object.values(VIEWS).flatMap((v) => v.statuses)
-      const groups = query
-        ? order.map((s) => ({ status: s, items: lists[0].items.filter((b) => b.status === s), total: lists[0].counts[s] ?? 0 }))
-        : lists.map((list, i) => ({ status: single ?? VIEWS[view].statuses[i], items: list.items, total: list.total }))
-      const paged = query || single ? lists[0] : null
+      const groups =
+        query || attention
+          ? order.map((s) => {
+              const rows = lists[0].items.filter((b) => b.status === s)
+              return { status: s, items: rows, total: attention ? rows.length : (lists[0].counts[s] ?? 0) }
+            })
+          : lists.map((list, i) => ({ status: single ?? VIEWS[view].statuses[i], items: list.items, total: list.total }))
+      const paged = query || attention || single ? lists[0] : null
+      const counts = lists[0].counts
       setLoaded({
         key,
         groups: groups.filter((g) => g.items.length),
-        counts: lists[0].counts,
+        counts,
+        attention: lists[0].attention ?? { overdueBookings: counts.OVERDUE ?? 0, expiredHolds: 0, dueNowBalances: 0 },
         total: lists.reduce((sum, list) => sum + list.total, 0),
         pages: paged ? Math.ceil(paged.total / paged.pageSize) : 1,
         now: Date.now(),
@@ -81,7 +99,7 @@ export default function Bookings() {
     } catch (e) {
       if (request === latest.current) setError((e as Error).message)
     }
-  }, [query, single, view, page, key])
+  }, [query, attention, single, view, page, key])
 
   useEffect(() => {
     const first = setTimeout(load, 0)
@@ -99,15 +117,48 @@ export default function Bookings() {
   }, [search, query, navigate])
 
   const counts = loaded?.counts ?? {}
+  const attentionCounts = loaded?.attention ?? { overdueBookings: counts.OVERDUE ?? 0, expiredHolds: 0, dueNowBalances: 0 }
   const overdue = counts.OVERDUE ?? 0
   const ready = loaded?.key === key ? loaded : null
-  const show = (next: ViewId) => navigate({ view: next === 'open' ? null : next, status: null, page: null })
+  const show = (next: ViewId) => navigate({ view: next === 'open' ? null : next, status: null, attention: null, page: null })
+  const toggleAttention = (id: AttentionFilter) =>
+    navigate({ attention: attention === id ? null : id, status: null, view: null, page: null })
 
   return (
     <>
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-4">
         <h1 className="display text-3xl">Bookings</h1>
         <input type="search" aria-label="Search all bookings" placeholder="Reference, client, plate, receipt…" value={search} onChange={(e) => setSearch(e.target.value)} className="field sm:max-w-80" />
+      </div>
+
+      <div role="group" aria-label="Attention filters" className="mb-5 flex flex-wrap items-center gap-2">
+        {ATTENTION_FILTERS.map((item) => {
+          const count = attentionCounts[item.countKey]
+          const active = attention === item.id
+          return (
+            <button
+              key={item.id}
+              type="button"
+              aria-pressed={active}
+              onClick={() => toggleAttention(item.id)}
+              className="chip flex items-center gap-2 text-sm"
+            >
+              <span>{item.label}</span>
+              <span
+                className={`tabular rounded-control px-1.5 text-xs font-bold ${
+                  active ? 'bg-amber text-ink' : count > 0 ? 'bg-red text-white' : 'bg-fog text-muted'
+                }`}
+              >
+                {loaded ? count : '–'}
+              </span>
+            </button>
+          )
+        })}
+        {attention && (
+          <button type="button" onClick={() => navigate({ attention: null, page: null })} className="link ml-1 text-sm font-semibold">
+            Clear filter
+          </button>
+        )}
       </div>
 
       {query ? (
@@ -115,7 +166,7 @@ export default function Bookings() {
           <p aria-live="polite">{ready ? <><strong className="tabular">{ready.total}</strong> {ready.total === 1 ? 'booking matches' : 'bookings match'} “{query}”</> : 'Searching…'}</p>
           <button type="button" onClick={() => { setSearch(''); navigate({ q: null, page: null }) }} className="link font-semibold">Clear search</button>
         </div>
-      ) : (
+      ) : !attention ? (
         <>
           <div role="group" aria-label="Show bookings" className="mb-5 grid grid-cols-3 border-b border-line sm:flex sm:gap-8">
             {(Object.keys(VIEWS) as ViewId[]).map((id) => (
@@ -138,18 +189,40 @@ export default function Bookings() {
           )}
           {status && view !== 'closed' && <button type="button" onClick={() => show(view)} className="link mb-5 font-semibold">Back to {VIEWS[view].label.toLowerCase()}</button>}
         </>
-      )}
+      ) : null}
 
       {error && <Notice tone="error" className="mb-5">{error}</Notice>}
       {!ready && !error && <p role="status" className="py-10 text-muted">Loading bookings…</p>}
       {ready && ready.groups.length === 0 && (
         <div className="bg-white px-6 py-14 text-center">
-          <p className="title text-lg">{query ? 'No bookings found' : single ? `No ${statuses[single].toLowerCase()} bookings` : VIEWS[view].empty}</p>
-          <p className="mt-1 text-muted">{query ? 'Try a reference, company name, number plate or payment receipt.' : view === 'open' ? 'New quote requests from the website appear here.' : 'Bookings move here as their status changes.'}</p>
+          <p className="title text-lg">
+            {attention
+              ? `No ${ATTENTION_FILTERS.find((f) => f.id === attention)?.label.toLowerCase()} right now`
+              : query
+                ? 'No bookings found'
+                : single
+                  ? `No ${statuses[single].toLowerCase()} bookings`
+                  : VIEWS[view].empty}
+          </p>
+          <p className="mt-1 text-muted">
+            {attention
+              ? 'Everything in this attention queue is clear.'
+              : query
+                ? 'Try a reference, company name, number plate or payment receipt.'
+                : view === 'open'
+                  ? 'New quote requests from the website appear here.'
+                  : 'Bookings move here as their status changes.'}
+          </p>
         </div>
       )}
       {ready && ready.groups.length > 0 && (
-        <BookingTable groups={ready.groups} now={ready.now} plain={view === 'closed' && !query} onOpen={(id) => navigate({ booking: id })} onShowAll={single || query ? undefined : (s) => navigate({ status: s, page: null })} />
+        <BookingTable
+          groups={ready.groups}
+          now={ready.now}
+          plain={(view === 'closed' && !query && !attention) || attention === 'overdue' || attention === 'expired_holds'}
+          onOpen={(id) => navigate({ booking: id })}
+          onShowAll={single || query || attention ? undefined : (s) => navigate({ status: s, page: null })}
+        />
       )}
       {ready && ready.pages > 1 && (
         <nav aria-label="Pages" className="mt-5 flex items-center justify-between">

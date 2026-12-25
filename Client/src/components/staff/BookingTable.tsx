@@ -106,6 +106,7 @@ export default function BookingTable({ groups, now, plain = false, onOpen, onSho
                 <td>
                   <span className="font-semibold">{kes(b.totalQuoteAmount ?? b.items.reduce((sum, i) => sum + previewLineHire({ leaseUnit: i.leaseUnit, monthlyRate: i.monthlyRateSnapshot, dailyRate: i.dailyRateSnapshot, duration: i.duration ?? i.durationMonths }).hireSubtotal, 0))}</span><br />
                   <span className="text-muted">{(b.netPaid ?? b.amountPaid) ? `${kes((b.netPaid ?? b.amountPaid)!)} paid` : `${durationRange(b.items)}${b.totalQuoteAmount === null ? ', estimate' : ''}`}</span>
+                  {(b.dueNowKes ?? 0) > 0 && <><br /><span className="text-sm font-semibold text-red">{kes(b.dueNowKes!)} due now</span></>}
                 </td>
                 <td><KeyDate b={b} now={now} /></td>
               </tr>

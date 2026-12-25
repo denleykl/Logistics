@@ -2,8 +2,8 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { callApi, relay, unreachableResponse } from '@/lib/api-server'
 import { SESSION_COOKIE } from '@/lib/session'
 
-const RESOURCES = ['bookings', 'fleet', 'inquiries', 'terms']
-const SAFE_SEGMENT = /^[A-Za-z0-9_-]+$/
+const RESOURCES = ['bookings', 'fleet', 'inquiries', 'terms', 'reports']
+const SAFE_SEGMENT = /^[A-Za-z0-9_-]+(?:\.csv)?$/
 
 /** Forwards staff requests to the API, swapping the cookie for a Bearer token. */
 async function forward(req: NextRequest, { params }: { params: Promise<{ path: string[] }> }) {

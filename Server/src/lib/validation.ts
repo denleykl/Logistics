@@ -386,6 +386,7 @@ export const updateFleetSchema = z.object(fleetFields).partial().refine((v) => O
 
 export const listBookingsSchema = z.object({
   status: z.enum(['PENDING_REVIEW', 'QUOTED', 'APPROVED', 'PAID', 'ACTIVE', 'OVERDUE', 'COMPLETED', 'REJECTED', 'CANCELLED']).optional(),
+  attention: z.enum(['overdue', 'expired_holds', 'due_now']).optional(),
   q: z.string().trim().max(100).optional(),
   page: z.coerce.number().int().min(1).default(1),
 })

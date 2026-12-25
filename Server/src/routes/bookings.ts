@@ -1,8 +1,8 @@
 import type { BookingStatus, Prisma } from '@prisma/client'
 import { Router, type Response } from 'express'
-import { netPaid, nextPayment, overdueDays, paidThrough, suggestedHoldoverFee, totalRefunded } from '../lib/billing'
+import { bookingDueBreakdown, netPaid, nextPayment, overdueDays, paidThrough, suggestedHoldoverFee, totalRefunded } from '../lib/billing'
 import {
-  acceptQuote, approve, canTransition, close, extendLease, handOver, holdersOf, isLate, recordRefund, removeMachine, reportBreakdown, resolveBreakdown, sendQuote,
+  acceptQuote, approve, canTransition, close, extendLease, handOver, holdersOf, isLate, PAYABLE_STATUSES, recordRefund, removeMachine, reportBreakdown, resolveBreakdown, sendQuote,
   swapMachine, takeBack, verifyPayment, withItems, type Resolution,
 } from '../lib/booking-state-machine'
 import { deliveryOf } from '../lib/delivery'
@@ -28,9 +28,10 @@ type Params = { params: Record<string, string | string[]> }
 const idOf = (req: Params) => String(req.params.id)
 const itemIdOf = (req: Params) => String(req.params.itemId)
 
-/** GET /api/bookings?status=&q=&page= */
+/** GET /api/bookings?status=&attention=&q=&page= */
 router.get('/', async (req, res) => {
-  const { status, q, page } = listBookingsSchema.parse(req.query)
+  const { status, attention, q, page } = listBookingsSchema.parse(req.query)
+  const now = new Date()
   const contains = q ? { contains: q, mode: 'insensitive' as const } : undefined
   const search: Prisma.BookingWhereInput = contains
     ? {
@@ -43,8 +44,82 @@ router.get('/', async (req, res) => {
         ],
       }
     : {}
-  const where = { ...search, ...(status ? { status } : {}) }
-  const [items, total, groups] = await Promise.all([
+
+  const dueCandidateWhere: Prisma.BookingWhereInput = {
+    ...search,
+    OR: [
+      { status: { in: PAYABLE_STATUSES } },
+      {
+        status: 'CANCELLED',
+        declinedByClientAt: null,
+        items: {
+          some: {
+            removedAt: null,
+            OR: [
+              { activatedAt: { not: null } },
+              { holdoverFeeKes: { gt: 0 } },
+              { breakdowns: { some: { transportKes: { gt: 0 }, resolvedAt: { not: null } } } },
+            ],
+          },
+        },
+      },
+    ],
+  }
+
+  const [groups, expiredHolds, dueCandidates] = await Promise.all([
+    prisma.booking.groupBy({ by: ['status'], where: search, _count: true }),
+    prisma.booking.count({ where: { ...search, status: 'APPROVED', holdExpiresAt: { lt: now } } }),
+    prisma.booking.findMany({
+      where: dueCandidateWhere,
+      select: {
+        id: true,
+        status: true,
+        vatRate: true,
+        totalQuoteAmount: true,
+        amountPaid: true,
+        holdExpiresAt: true,
+        declinedByClientAt: true,
+        refunds: { select: { amountKes: true } },
+        items: {
+          where: { removedAt: null },
+          select: {
+            id: true,
+            leaseUnit: true,
+            duration: true,
+            durationMonths: true,
+            monthlyRateSnapshot: true,
+            dailyRateSnapshot: true,
+            mobilizationFee: true,
+            holdoverFeeKes: true,
+            removedAt: true,
+            activatedAt: true,
+            endDate: true,
+            returnedAt: true,
+            breakdowns: { select: { creditKes: true, transportKes: true, daysAdded: true, resolvedAt: true } },
+          },
+        },
+      },
+    }),
+  ])
+
+  const dueNowById = new Map<string, number>()
+  for (const b of dueCandidates) {
+    const { dueNowKes } = bookingDueBreakdown(b, now)
+    if (dueNowKes > 0) dueNowById.set(b.id, dueNowKes)
+  }
+  const dueNowIds = [...dueNowById.keys()]
+
+  const attentionWhere: Prisma.BookingWhereInput =
+    attention === 'overdue'
+      ? { status: 'OVERDUE' }
+      : attention === 'expired_holds'
+        ? { status: 'APPROVED', holdExpiresAt: { lt: now } }
+        : attention === 'due_now'
+          ? { id: { in: dueNowIds } }
+          : {}
+  const where: Prisma.BookingWhereInput = { ...search, ...(status && !attention ? { status } : {}), ...attentionWhere }
+
+  const [items, total] = await Promise.all([
     prisma.booking.findMany({
       where,
       include: {
@@ -65,7 +140,6 @@ router.get('/', async (req, res) => {
       take: PAGE_SIZE,
     }),
     prisma.booking.count({ where }),
-    prisma.booking.groupBy({ by: ['status'], where: search, _count: true }),
   ])
   const counts = Object.fromEntries(groups.map((g) => [g.status, g._count])) as Partial<Record<BookingStatus, number>>
   res.json({
@@ -73,6 +147,7 @@ router.get('/', async (req, res) => {
       ...b,
       totalRefunded: totalRefunded({ refunds }),
       netPaid: netPaid({ amountPaid: b.amountPaid, refunds }),
+      dueNowKes: dueNowById.get(b.id) ?? 0,
       quoteAccepted: b.status === 'QUOTED' && isAccepted({ revisions }),
       awaitingReply: isAwaitingReply(messages),
     })),
@@ -80,6 +155,11 @@ router.get('/', async (req, res) => {
     page,
     pageSize: PAGE_SIZE,
     counts,
+    attention: {
+      overdueBookings: counts.OVERDUE ?? 0,
+      expiredHolds,
+      dueNowBalances: dueNowIds.length,
+    },
   })
 })
 

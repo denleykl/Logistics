@@ -73,8 +73,13 @@ export function unreachableResponse(error: unknown) {
 
 /** Passes an API response through to the browser unchanged. */
 export async function relay(upstream: Response) {
+  const disposition = upstream.headers.get('content-disposition')
   return new NextResponse(await upstream.text(), {
     status: upstream.status,
-    headers: { 'Content-Type': upstream.headers.get('content-type') ?? 'application/json', 'Cache-Control': 'no-store' },
+    headers: {
+      'Content-Type': upstream.headers.get('content-type') ?? 'application/json',
+      'Cache-Control': 'no-store',
+      ...(disposition ? { 'Content-Disposition': disposition } : {}),
+    },
   })
 }

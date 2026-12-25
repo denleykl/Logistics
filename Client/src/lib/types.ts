@@ -262,10 +262,20 @@ export interface FleetItem {
   insuranceExpiry: string | null
   imageUrl: string | null
 }
+export type ComplianceStatus = 'EXPIRED' | 'EXPIRING_SOON' | 'OK'
+export type FleetOutageSource = 'MANUAL_BLACKLIST' | 'RETURN_MAINTENANCE' | 'BREAKDOWN_SWAP'
+export interface OpenFleetOutage {
+  startedAt: string
+  source: FleetOutageSource
+  reason: string
+}
+
 export interface FleetListItem extends FleetItem {
   lockedBy: { id: string; referenceCode: string; companyName: string; itemStatus: ItemStatus; endDate: string | null } | null
   /** Requests and quotes still waiting for this unit. */
   openRequests: number
+  complianceStatus?: ComplianceStatus
+  openOutage?: OpenFleetOutage | null
 }
 
 export interface InquiryList {
@@ -320,6 +330,7 @@ export interface BookingRow {
   amountPaid: number | null
   totalRefunded?: number
   netPaid?: number
+  dueNowKes?: number
   createdAt: string
   /** Still QUOTED, and the client has said yes to the newest version. */
   quoteAccepted: boolean
@@ -327,12 +338,18 @@ export interface BookingRow {
   awaitingReply: boolean
   items: (BookingItemBase & { fleetItem: Pick<FleetItem, 'id' | 'name' | 'registrationOrAssetCode' | 'category'>; breakdowns: Pick<BreakdownLog, 'reportedAt' | 'lessorFault'>[] })[]
 }
+export interface BookingAttentionCounts {
+  overdueBookings: number
+  expiredHolds: number
+  dueNowBalances: number
+}
 export interface BookingList {
   items: BookingRow[]
   total: number
   page: number
   pageSize: number
   counts: Partial<Record<BookingStatus, number>>
+  attention?: BookingAttentionCounts
 }
 
 export interface AuditEntry {
@@ -429,4 +446,89 @@ export interface Agreement {
 
 export interface ApprovalResult {
   warnings?: string[]
+}
+
+export interface CashFlowPoint {
+  bucket: string
+  label: string
+  grossCollectionsKes: number
+  refundsKes: number
+  netCollectionsKes: number
+}
+
+export interface UnpaidBalanceRow {
+  rank: number
+  bookingId: string
+  referenceCode: string
+  clientName: string
+  companyName: string
+  clientPhone: string | null
+  status: BookingStatus
+  dueNowKes: number
+  notYetDueKes: number
+  daysLate: number
+  holdoverFeeKes: number
+  etimsInvoiceRef: string | null
+}
+
+export interface UnitUtilisationRow {
+  fleetItemId: string
+  unitLabel: string
+  name: string
+  registrationOrAssetCode: string
+  category: FleetCategory
+  daysInRange: number
+  outageDays: number
+  availableDays: number
+  daysOnSite: number
+  utilisationPct: number | null
+  openOutage: boolean
+  openOutageReason: string | null
+}
+
+export interface DowntimeRow {
+  rank: number
+  fleetItemId: string
+  unitLabel: string
+  category: FleetCategory
+  outageDays: number
+  breakdownCount: number
+  openOutage: boolean
+  openOutageReason: string | null
+}
+
+export interface CategoryRankingRow {
+  rank: number
+  category: FleetCategory
+  revenueKes: number
+  revenueSharePct: number
+  bookingCount: number
+  unitCount: number
+  outageDays: number
+}
+
+export interface TopUnitRow {
+  rank: number
+  fleetItemId: string
+  unitLabel: string
+  category: FleetCategory
+  revenueKes: number
+  bookingCount: number
+}
+
+export interface FinanceReport {
+  range: { from: string; to: string; daysInRange: number; granularity: 'daily' | 'monthly' }
+  totals: {
+    grossCollectionsKes: number
+    refundsKes: number
+    netCollectionsKes: number
+    dueNowKes: number
+    notYetDueKes: number
+  }
+  cashFlowSeries: CashFlowPoint[]
+  unpaidBalances: UnpaidBalanceRow[]
+  unitUtilisation: UnitUtilisationRow[]
+  downtimeRanking: DowntimeRow[]
+  categoryRanking: CategoryRankingRow[]
+  topUnits: TopUnitRow[]
 }

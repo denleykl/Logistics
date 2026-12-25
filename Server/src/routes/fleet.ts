@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client'
 import { Router } from 'express'
 import { LOCKING_ITEM_STATUSES } from '../lib/booking-state-machine'
+import { complianceStatus } from '../lib/compliance'
 import { conflict, notFound } from '../lib/errors'
 import { prisma } from '../lib/prisma'
 import { blacklistSchema, createFleetSchema, updateFleetSchema } from '../lib/validation'
@@ -10,8 +11,9 @@ import { rules } from '../settings'
 const router = Router()
 router.use(requireAuth)
 
-/** All units, including hidden ones, with the booking that holds each and how many requests are waiting for it. */
+/** All units, including hidden ones, with the booking that holds each, compliance status, open outage, and waiting requests. */
 router.get('/', async (_req, res) => {
+  const now = new Date()
   const items = await prisma.fleetItem.findMany({
     include: {
       bookingItems: {
@@ -19,15 +21,23 @@ router.get('/', async (_req, res) => {
         select: { itemStatus: true, endDate: true, booking: { select: { id: true, referenceCode: true, companyName: true } } },
         take: 1,
       },
+      outages: {
+        where: { endedAt: null },
+        orderBy: { startedAt: 'desc' },
+        take: 1,
+        select: { startedAt: true, source: true, reason: true },
+      },
       _count: { select: { bookingItems: { where: { itemStatus: 'PENDING' } } } },
     },
     orderBy: [{ category: 'asc' }, { name: 'asc' }, { registrationOrAssetCode: 'asc' }],
   })
   res.json(
-    items.map(({ bookingItems: [held], _count, ...item }) => ({
+    items.map(({ bookingItems: [held], outages: [openOutage], _count, ...item }) => ({
       ...item,
       lockedBy: held ? { ...held.booking, itemStatus: held.itemStatus, endDate: held.endDate } : null,
       openRequests: _count.bookingItems,
+      complianceStatus: complianceStatus(item, now),
+      openOutage: openOutage ? { startedAt: openOutage.startedAt, source: openOutage.source, reason: openOutage.reason } : null,
     })),
   )
 })
