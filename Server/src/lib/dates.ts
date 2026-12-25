@@ -31,6 +31,15 @@ export const addDays = (from: Date, days: number) => new Date(from.getTime() + d
 /** Calendar days between two moments in Nairobi: Monday night to Tuesday morning is 1. */
 export const daysBetween = (from: Date, to: Date) => Math.round((parseNairobiDay(nairobiDay(to))!.getTime() - parseNairobiDay(nairobiDay(from))!.getTime()) / DAY_MS)
 
+/** Inclusive calendar days in Nairobi: Monday to Monday is 1; Monday to Wednesday is 3. */
+export const inclusiveDays = (start: Date, end: Date) => daysBetween(start, end) + 1
+
+/** End of a Nairobi calendar day (23:59:59.999 EAT). */
+export const nairobiEndOfDay = (date: Date) => new Date(parseNairobiDay(nairobiDay(date))!.getTime() + DAY_MS - 1)
+
+/** Inclusive end date (23:59:59.999 EAT on day D + (days - 1)) for a daily hire starting on Nairobi day D. */
+export const addInclusiveDays = (start: Date, days: number) => nairobiEndOfDay(addDays(parseNairobiDay(nairobiDay(start))!, days - 1))
+
 export const formatDate = (date: Date) =>
   date.toLocaleDateString('en-GB', { timeZone: 'Africa/Nairobi', day: 'numeric', month: 'long', year: 'numeric' })
 

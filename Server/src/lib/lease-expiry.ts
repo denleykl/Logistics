@@ -24,9 +24,16 @@ async function unsent(flag: SentFlag, field: DateField, window: { gt?: Date; lte
   })
   const wanted = (booking: BookingWithItems, item: ItemWithUnit) => {
     const date = item[field]
-    return item.itemStatus === 'ON_SITE' && item[flag] === null && !isOnHold(item)
-      && date !== null && date <= window.lte && (!window.gt || date > window.gt)
-      && (field === 'endDate' || paidThrough(booking, item).months < item.durationMonths) // nothing left to pay otherwise
+    if (item.itemStatus !== 'ON_SITE' || item[flag] !== null || isOnHold(item)) return false
+    if (date === null || date > window.lte || (window.gt && date <= window.gt)) return false
+    if (field === 'paidThroughDate') {
+      // Daily hires are 100% upfront; never send monthly payment reminders or late-payment alerts.
+      if (item.leaseUnit === 'DAYS') return false
+      return paidThrough(booking, item).months < item.duration
+    }
+    // 1-day hires start and end on the same day, so skip advance expiry reminders.
+    if (flag === 'expiryReminderSentAt' && item.leaseUnit === 'DAYS' && item.duration <= 1) return false
+    return true
   }
   return bookings.map((booking) => ({ booking, items: booking.items.filter((i) => wanted(booking, i)) })).filter(({ items }) => items.length)
 }

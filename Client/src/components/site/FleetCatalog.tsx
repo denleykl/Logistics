@@ -90,7 +90,16 @@ export default function FleetCatalog({ items, terms, site }: { items: CatalogIte
                     <h3 className="title text-xl">{item.name}</h3>
                     <span className="plate mt-0.5 text-sm">{item.registrationOrAssetCode}</span>
                   </div>
-                  <p className="tabular mt-2"><span className="title text-2xl">{kes(item.monthlyRateKes)}</span> <span className="text-muted">a month, before VAT</span></p>
+                  <p className="tabular mt-2">
+                    <span className="title text-2xl">{kes(item.monthlyRateKes)}</span> <span className="text-muted">/ month</span>
+                    {item.dailyRateKes !== null && (
+                      <>
+                        <span className="mx-2 text-muted">·</span>
+                        <span className="title text-xl">{kes(item.dailyRateKes)}</span> <span className="text-muted">/ day</span>
+                      </>
+                    )}
+                    <span className="block text-sm text-muted">Before VAT</span>
+                  </p>
                   {item.estimatedMobilizationKes > 0 && <p className="tabular text-[0.9375rem]">{item.deliveryLabel} from {kes(item.estimatedMobilizationKes)}</p>}
                   <dl className="mt-4 grid grid-cols-2 border-t border-line pt-4 gap-x-5 gap-y-2 text-[0.9375rem]">
                     {Object.entries(item.specs).map(([label, value]) => (

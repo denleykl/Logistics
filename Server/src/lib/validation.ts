@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { addMonths, nairobiDay, parseNairobiDay } from './dates'
+import { addMonths, inclusiveDays, nairobiDay, parseNairobiDay } from './dates'
 import { rules } from '../settings'
 import { normalizeAnyPhone } from './phone'
 
@@ -26,26 +26,91 @@ const startDate = z.string({ error: 'Choose a start date.' }).transform((value, 
 })
 
 const months = (n: number) => `${n} ${n === 1 ? 'month' : 'months'}`
+const days = (n: number) => `${n} ${n === 1 ? 'day' : 'days'}`
 /** Whole months, up to the one limit that a first hire and an extension share. */
 const monthsField = (missing: string, least: () => number, tooFew: (least: string) => string, tooMany: (most: string) => string) =>
   z.number({ error: missing }).int('Use whole months.').superRefine((value, ctx) => {
     if (value < least()) ctx.addIssue({ code: 'custom', message: tooFew(months(least())) })
     if (value > rules.maxHireMonths) ctx.addIssue({ code: 'custom', message: tooMany(months(rules.maxHireMonths)) })
   })
+const daysField = (missing: string, least: () => number, tooFew: (least: string) => string, tooMany: (most: string) => string) =>
+  z.number({ error: missing }).int('Use whole days.').superRefine((value, ctx) => {
+    if (value < least()) ctx.addIssue({ code: 'custom', message: tooFew(days(least())) })
+    if (value > rules.maxHireDays) ctx.addIssue({ code: 'custom', message: tooMany(days(rules.maxHireDays)) })
+  })
 const hireLength = monthsField('Choose a lease duration.', () => rules.minHireMonths, (n) => `The minimum lease is ${n}.`, (n) => `For leases over ${n}, please contact us.`)
 const id = (message: string) => z.string({ error: message }).min(1, message).max(60)
+
+const quoteItemSchema = z
+  .object({
+    fleetItemId: id('Choose a machine.'),
+    leaseUnit: z.enum(['MONTHS', 'DAYS'], { error: 'Choose months or days.' }).default('MONTHS'),
+    startDate,
+    endDate: z.string().optional(),
+    durationMonths: z.number({ error: 'Choose a lease duration.' }).optional(),
+    duration: z.number({ error: 'Choose a lease duration.' }).optional(),
+  })
+  .transform((item, ctx) => {
+    if (item.leaseUnit === 'DAYS') {
+      if (item.endDate !== undefined) {
+        const end = parseNairobiDay(item.endDate)
+        if (!end) {
+          ctx.addIssue({ code: 'custom', path: ['endDate'], message: 'Choose an end date.' })
+          return z.NEVER
+        }
+        const span = inclusiveDays(item.startDate, end)
+        if (span < 1) {
+          ctx.addIssue({ code: 'custom', path: ['endDate'], message: 'The end date cannot be before the start date.' })
+          return z.NEVER
+        }
+        if (span < rules.minHireDays) {
+          ctx.addIssue({ code: 'custom', path: ['endDate'], message: `The minimum daily hire is ${days(rules.minHireDays)}.` })
+          return z.NEVER
+        }
+        if (span > rules.maxHireDays) {
+          ctx.addIssue({ code: 'custom', path: ['endDate'], message: `Short-term hires run for ${days(rules.maxHireDays)} at most. Choose a monthly lease for longer hires.` })
+          return z.NEVER
+        }
+        if (item.duration !== undefined && item.duration !== span) {
+          ctx.addIssue({ code: 'custom', path: ['duration'], message: 'Duration does not match the selected start and end dates.' })
+          return z.NEVER
+        }
+        return { fleetItemId: item.fleetItemId, leaseUnit: 'DAYS' as const, startDate: item.startDate, duration: span, durationMonths: 0 }
+      }
+      if (item.duration === undefined) {
+        ctx.addIssue({ code: 'custom', path: ['endDate'], message: 'Choose an end date.' })
+        return z.NEVER
+      }
+      if (!Number.isInteger(item.duration)) {
+        ctx.addIssue({ code: 'custom', path: ['duration'], message: 'Use whole days.' })
+        return z.NEVER
+      }
+      if (item.duration < rules.minHireDays) {
+        ctx.addIssue({ code: 'custom', path: ['duration'], message: `The minimum daily hire is ${days(rules.minHireDays)}.` })
+        return z.NEVER
+      }
+      if (item.duration > rules.maxHireDays) {
+        ctx.addIssue({ code: 'custom', path: ['duration'], message: `Short-term hires run for ${days(rules.maxHireDays)} at most. Choose a monthly lease for longer hires.` })
+        return z.NEVER
+      }
+      return { fleetItemId: item.fleetItemId, leaseUnit: 'DAYS' as const, startDate: item.startDate, duration: item.duration, durationMonths: 0 }
+    }
+
+    const rawMonths = item.duration ?? item.durationMonths
+    const checked = hireLength.safeParse(rawMonths)
+    if (!checked.success) {
+      for (const issue of checked.error.issues) {
+        ctx.addIssue({ code: 'custom', path: ['durationMonths'], message: issue.message })
+      }
+      return z.NEVER
+    }
+    return { fleetItemId: item.fleetItemId, leaseUnit: 'MONTHS' as const, startDate: item.startDate, duration: checked.data, durationMonths: checked.data }
+  })
 
 export const quoteRequestSchema = z.object({
   /** Each machine has its own dates. The contact details are given once. */
   items: z
-    .array(
-      z.object({
-        fleetItemId: id('Choose a machine.'),
-        startDate,
-        durationMonths: hireLength,
-      }),
-      { error: 'Choose at least one machine.' },
-    )
+    .array(quoteItemSchema, { error: 'Choose at least one machine.' })
     .min(1, 'Choose at least one machine.')
     .superRefine((items, ctx) => {
       const most = rules.maxMachinesPerRequest
@@ -88,7 +153,17 @@ export const loginSchema = z.object({
 
 export const sendQuoteSchema = z.object({
   items: z
-    .array(z.object({ id: id('Reload the booking.'), mobilizationFee: kes('Mobilization fee'), monthlyRate: kes('Monthly rate', 1).optional(), startDate: startDate.optional(), durationMonths: hireLength.optional() }))
+    .array(
+      z.object({
+        id: id('Reload the booking.'),
+        mobilizationFee: kes('Mobilization fee'),
+        monthlyRate: kes('Monthly rate', 1).optional(),
+        dailyRate: kes('Daily rate', 1).optional(),
+        startDate: startDate.optional(),
+        durationMonths: hireLength.optional(),
+        duration: z.number({ error: 'Choose a lease duration.' }).int('Use whole numbers.').min(1, 'Use at least 1.').optional(),
+      }),
+    )
     .min(1, 'Reload the booking.'),
   applyVat: z.boolean().default(false),
   /** Why this quote is as it is, or why it changed. The client reads it. */
@@ -226,11 +301,21 @@ export const returnSchema = z
     }
   })
 
-export const extendSchema = z.object({
-  months: monthsField('Choose how many months.', () => 1, (n) => `Add at least ${n}.`, (n) => `Add ${n} at most.`),
-  /** The end date staff were looking at, so a second click cannot extend the lease again. */
-  endDate: z.iso.datetime({ error: 'Reload the booking.' }).transform((v) => new Date(v)),
-})
+export const extendSchema = z
+  .object({
+    months: monthsField('Choose how many months.', () => 1, (n) => `Add at least ${n}.`, (n) => `Add ${n} at most.`).optional(),
+    days: daysField('Choose how many days.', () => 1, (n) => `Add at least ${n}.`, (n) => `Add ${n} at most.`).optional(),
+    /** The end date staff were looking at, so a second click cannot extend the lease again. */
+    endDate: z.iso.datetime({ error: 'Reload the booking.' }).transform((v) => new Date(v)),
+  })
+  .superRefine((v, ctx) => {
+    if (v.months === undefined && v.days === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['months'], message: 'Choose how many months or days to add.' })
+    }
+    if (v.months !== undefined && v.days !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['days'], message: 'Extend by months or days, not both.' })
+    }
+  })
 
 const pastDay = z.string({ error: 'Choose a date.' }).transform((value, ctx) => {
   const date = parseNairobiDay(value)
@@ -288,6 +373,7 @@ const fleetFields = {
   registrationOrAssetCode: text('Registration or asset code', 20).transform((v) => v.toUpperCase().replace(/\s+/g, ' ')),
   specs: z.record(z.string().trim().min(1).max(40), z.string().trim().min(1).max(80)).refine((v) => Object.keys(v).length <= 10, 'Use 10 specs at most.'),
   monthlyRateKes: kes('Monthly rate', 1),
+  dailyRateKes: kes('Daily rate', 1).nullable().optional(),
   estimatedMobilizationKes: kes('Estimated mobilization'),
   meterUnit: z.enum(['HOURS', 'KM'], { error: 'Choose hours or km.' }),
   currentMeterReading: meterReading.nullable().optional(),

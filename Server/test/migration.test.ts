@@ -305,3 +305,40 @@ test('phase 2b migration adds holdover columns with defaults and non-negative CH
   )
   assert.deepEqual(updated, { holdoverDays: 3, holdoverFeeKes: 72000, holdoverWaiveReason: null })
 })
+
+test('phase 3 migration adds LeaseUnit enum, dailyRateKes check, and backfills BookingItem.duration from durationMonths', async () => {
+  await resetDatabase()
+  await migrate(0, 13)
+  await query(`
+    INSERT INTO "FleetItem" (id, name, category, "registrationOrAssetCode", "monthlyRateKes", "updatedAt")
+    VALUES ('u-p3', 'Excavator', 'HEAVY_EXCAVATION', 'KCC 300C', 1200000, now());
+    INSERT INTO "Booking" (id, "referenceCode", status, "clientName", "companyName", "clientEmail", "siteLocation", "breakdownCreditDivisor", "updatedAt")
+    VALUES ('b-p3', 'LGS-2026-1001', 'ACTIVE', 'Kamau', 'Kamau Ltd', 'k@x.co', 'Thika', 30, now());
+    INSERT INTO "BookingItem" (id, "bookingId", "fleetItemId", "durationMonths", "monthlyRateSnapshot", "updatedAt")
+    VALUES ('i-p3', 'b-p3', 'u-p3', 4, 1200000, now());
+  `)
+  await migrate(13, 14)
+
+  // Existing BookingItem backfilled to MONTHS with duration = durationMonths and dailyRateSnapshot = NULL
+  const [item] = await query<{ leaseUnit: string; duration: number; durationMonths: number; dailyRateSnapshot: number | null }>(
+    `SELECT "leaseUnit"::text, "duration", "durationMonths", "dailyRateSnapshot" FROM "BookingItem" WHERE id = 'i-p3'`,
+  )
+  assert.deepEqual(item, { leaseUnit: 'MONTHS', duration: 4, durationMonths: 4, dailyRateSnapshot: null })
+
+  // FleetItem.dailyRateKes allows NULL or >= 1, rejects 0 / negative
+  const [unit] = await query<{ dailyRateKes: number | null }>(`SELECT "dailyRateKes" FROM "FleetItem" WHERE id = 'u-p3'`)
+  assert.equal(unit.dailyRateKes, null)
+  await assert.rejects(query(`UPDATE "FleetItem" SET "dailyRateKes" = 0 WHERE id = 'u-p3'`), /FleetItem_dailyRateKes_positive/)
+  await assert.rejects(query(`UPDATE "FleetItem" SET "dailyRateKes" = -500 WHERE id = 'u-p3'`), /FleetItem_dailyRateKes_positive/)
+  await query(`UPDATE "FleetItem" SET "dailyRateKes" = 65000 WHERE id = 'u-p3'`)
+  assert.equal((await query<{ dailyRateKes: number }>(`SELECT "dailyRateKes" FROM "FleetItem" WHERE id = 'u-p3'`))[0].dailyRateKes, 65_000)
+
+  // BookingItem duration >= 1 and dailyRateSnapshot >= 1 constraints, plus DAYS enum value
+  await assert.rejects(query(`UPDATE "BookingItem" SET "duration" = 0 WHERE id = 'i-p3'`), /BookingItem_duration_positive/)
+  await assert.rejects(query(`UPDATE "BookingItem" SET "dailyRateSnapshot" = 0 WHERE id = 'i-p3'`), /BookingItem_dailyRateSnapshot_positive/)
+  await query(`UPDATE "BookingItem" SET "leaseUnit" = 'DAYS'::"LeaseUnit", "duration" = 5, "dailyRateSnapshot" = 65000 WHERE id = 'i-p3'`)
+  const [dailyItem] = await query<{ leaseUnit: string; duration: number; dailyRateSnapshot: number }>(
+    `SELECT "leaseUnit"::text, "duration", "dailyRateSnapshot" FROM "BookingItem" WHERE id = 'i-p3'`,
+  )
+  assert.deepEqual(dailyItem, { leaseUnit: 'DAYS', duration: 5, dailyRateSnapshot: 65_000 })
+})

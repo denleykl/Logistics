@@ -111,12 +111,17 @@ export default function Fleet() {
       {items && items.length > 0 && (
         <div className="relative overflow-x-auto bg-white">
           <table className="data-table stack-table tabular">
-            <thead><tr><th>Unit</th><th>Monthly rate</th><th>Meter</th><th>NTSA inspection</th><th>Insurance</th><th>Status</th><th><span className="sr-only">Actions</span></th></tr></thead>
+            <thead><tr><th>Unit</th><th>Rates</th><th>Meter</th><th>NTSA inspection</th><th>Insurance</th><th>Status</th><th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>
               {items.map((item) => (
                 <tr key={item.id}>
                   <td><span className="font-semibold">{item.name}</span><br /><span className="plate mt-1 text-xs">{item.registrationOrAssetCode}</span> <span className="text-sm text-muted">{machineTypes[item.category]}</span></td>
-                  <td className="whitespace-nowrap"><span className="font-semibold">{kes(item.monthlyRateKes)}</span><br /><span className="text-sm text-muted">+ {delivery.term} from {kes(item.estimatedMobilizationKes)}</span></td>
+                  <td className="whitespace-nowrap">
+                    <span className="font-semibold">{kes(item.monthlyRateKes)}/mo</span>
+                    {item.dailyRateKes !== null && <span className="ml-1.5 text-sm font-medium text-muted">· {kes(item.dailyRateKes)}/day</span>}
+                    <br />
+                    <span className="text-sm text-muted">+ {delivery.term} from {kes(item.estimatedMobilizationKes)}</span>
+                  </td>
                   <td data-label="Meter" className="whitespace-nowrap">{item.currentMeterReading === null ? <Dash /> : meter(item.currentMeterReading, item.meterUnit)}</td>
                   <td data-label="NTSA inspection" className="whitespace-nowrap"><Expiry value={item.inspectionExpiry} now={now} /></td>
                   <td data-label="Insurance" className="whitespace-nowrap"><Expiry value={item.insuranceExpiry} now={now} /></td>

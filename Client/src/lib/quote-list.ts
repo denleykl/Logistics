@@ -62,7 +62,9 @@ export const quoteList = {
 export const useQuoteList = list.use
 
 export interface Dates {
+  leaseUnit: 'MONTHS' | 'DAYS'
   startDate: string
+  endDate: string
   durationMonths: number
 }
 const NOBODY = { clientName: '', companyName: '', clientEmail: '', clientPhone: '', siteLocation: '' }
@@ -72,7 +74,14 @@ const draft = stored<{ client: Client; dates: Record<string, Dates> }>('quote-dr
   const { client, dates } = isObject(saved) ? saved : {}
   return {
     client: Object.fromEntries(Object.keys(NOBODY).map((key) => [key, isObject(client) && typeof client[key] === 'string' ? client[key] : ''])) as Client,
-    dates: Object.fromEntries(Object.entries(isObject(dates) ? dates : {}).filter((entry): entry is [string, Dates] => isObject(entry[1]) && typeof entry[1].startDate === 'string' && typeof entry[1].durationMonths === 'number')),
+    dates: Object.fromEntries(
+      Object.entries(isObject(dates) ? dates : {}).flatMap(([id, entry]): [string, Dates][] => {
+        if (!isObject(entry) || typeof entry.startDate !== 'string' || typeof entry.durationMonths !== 'number') return []
+        const leaseUnit = entry.leaseUnit === 'DAYS' ? 'DAYS' : 'MONTHS'
+        const endDate = typeof entry.endDate === 'string' ? entry.endDate : ''
+        return [[id, { leaseUnit, startDate: entry.startDate, endDate, durationMonths: entry.durationMonths }]]
+      }),
+    ),
   }
 })
 export const quoteDraft = {

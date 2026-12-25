@@ -4,12 +4,12 @@ import { acceptedAgreement, liveAgreement } from '../lib/agreements'
 import { netPaid, nextPayment, paidThrough } from '../lib/billing'
 import { acceptQuote, declineQuote, isLate, loadBooking, LOCKING_ITEM_STATUSES, PAYABLE_STATUSES, withItems } from '../lib/booking-state-machine'
 import { deliveryLabel, deliveryOf, quotedLabel } from '../lib/delivery'
-import { conflict, HttpError, notFound } from '../lib/errors'
+import { badRequest, conflict, HttpError, notFound } from '../lib/errors'
 import { messagesOf, postMessage, publicMessages } from '../lib/messages'
 import { inBackground, notifyClient, notifyPosted, notifyStaff } from '../lib/notifications'
 import { isKenyan, normalizeAnyPhone } from '../lib/phone'
 import { paymentInstructions } from '../lib/payment-instructions'
-import { adjustments, calculateQuote, liveItems, upfrontDue } from '../lib/pricing'
+import { adjustments, calculateQuote, lineHire, liveItems, upfrontDue } from '../lib/pricing'
 import { prisma } from '../lib/prisma'
 import { currentRevision, isAccepted, publicRevisions } from '../lib/quote-revisions'
 import { nextReferenceCode } from '../lib/reference'
@@ -47,7 +47,7 @@ router.get('/fleet', async (_req, res) => {
     where: { isBlacklisted: false, monthlyRateKes: { gt: 0 } },
     select: {
       id: true, name: true, category: true, registrationOrAssetCode: true, specs: true,
-      monthlyRateKes: true, estimatedMobilizationKes: true, imageUrl: true,
+      monthlyRateKes: true, dailyRateKes: true, estimatedMobilizationKes: true, imageUrl: true,
       bookingItems: { where: { itemStatus: { in: LOCKING_ITEM_STATUSES } }, select: { id: true }, take: 1 },
     },
     orderBy: [{ category: 'asc' }, { monthlyRateKes: 'asc' }],
@@ -68,7 +68,7 @@ router.post('/', submitLimiter, async (req, res) => {
   const booking = await prisma.$transaction(async (tx) => {
     const found = await tx.fleetItem.findMany({
       where: { id: { in: items.map((i) => i.fleetItemId) }, isBlacklisted: false, monthlyRateKes: { gt: 0 }, bookingItems: { none: { itemStatus: { in: LOCKING_ITEM_STATUSES } } } },
-      select: { id: true, name: true, registrationOrAssetCode: true, monthlyRateKes: true },
+      select: { id: true, name: true, registrationOrAssetCode: true, monthlyRateKes: true, dailyRateKes: true },
     })
     const units = new Map(found.map((u) => [u.id, u]))
     const gone = items.flatMap((i, index) => (units.has(i.fleetItemId) ? [] : [index]))
@@ -83,6 +83,18 @@ router.post('/', submitLimiter, async (req, res) => {
         Object.fromEntries(gone.map((index) => [`items.${index}.fleetItemId`, 'Just reserved by someone else.'])),
       )
     }
+    const monthlyOnly = items.flatMap((i, index) => (i.leaseUnit === 'DAYS' && units.get(i.fleetItemId)!.dailyRateKes === null ? [index] : []))
+    if (monthlyOnly.length) {
+      const names = monthlyOnly.map((index) => {
+        const u = units.get(items[index].fleetItemId)!
+        return `${u.name} (${u.registrationOrAssetCode})`
+      })
+      throw badRequest(
+        `${names.join(' and ')} ${monthlyOnly.length === 1 ? 'is' : 'are'} available for monthly hire only.`,
+        'DAILY_RATE_UNAVAILABLE',
+        Object.fromEntries(monthlyOnly.map((index) => [`items.${index}.leaseUnit`, 'Daily hire is not available for this machine.'])),
+      )
+    }
     const { id } = await tx.booking.create({
       data: {
         ...client,
@@ -90,7 +102,23 @@ router.post('/', submitLimiter, async (req, res) => {
         termsAccepted: true,
         termsAcceptedAt: new Date(),
         termsVersion,
-        items: { createMany: { data: items.map((i, position) => ({ ...i, position, monthlyRateSnapshot: units.get(i.fleetItemId)!.monthlyRateKes })) } },
+        items: {
+          createMany: {
+            data: items.map((i, position) => {
+              const unit = units.get(i.fleetItemId)!
+              return {
+                fleetItemId: i.fleetItemId,
+                position,
+                leaseUnit: i.leaseUnit,
+                startDate: i.startDate,
+                duration: i.duration,
+                durationMonths: i.leaseUnit === 'MONTHS' ? i.duration : 0,
+                monthlyRateSnapshot: unit.monthlyRateKes,
+                dailyRateSnapshot: i.leaseUnit === 'DAYS' ? unit.dailyRateKes : null,
+              }
+            }),
+          },
+        },
       },
     })
     await tx.auditLog.create({
@@ -121,36 +149,44 @@ router.get('/:referenceCode', lookupLimiter, async (req, res) => {
     return
   }
   const now = new Date()
-  const { rental, mobilization } = calculateQuote(items, b.vatRate)
+  const { rental, mobilization, monthlyCapApplied } = calculateQuote(items, b.vatRate)
   const delivery = deliveryOf(b)
   const payable = b.status === 'QUOTED' || (PAYABLE_STATUSES.includes(b.status) && (b.status !== 'COMPLETED' || (b.totalQuoteAmount ?? 0) > netPaid(b)))
   res.json({
     access: 'full',
     ...basic,
-    machines: items.map((i) => ({
-      id: i.id,
-      name: i.fleetItem.name,
-      category: i.fleetItem.category,
-      registrationOrAssetCode: i.fleetItem.registrationOrAssetCode,
-      meterUnit: i.fleetItem.meterUnit,
-      itemStatus: i.itemStatus,
-      startDate: i.startDate,
-      durationMonths: i.durationMonths,
-      activatedAt: i.activatedAt,
-      endDate: i.endDate,
-      overdue: isLate(i, now),
-      returnedAt: i.returnedAt,
-      paidThroughDate: i.itemStatus === 'ON_SITE' ? i.paidThroughDate : null,
-      paidMonths: paidThrough(b, i).months,
-      // Staff notes stay with staff.
-      breakdowns: i.breakdowns.map(({ id, category, reportedAt, resolvedAt, downtimeDays, daysAdded, creditKes, transportKes }) => ({ id, category, reportedAt, resolvedAt, downtimeDays, daysAdded, creditKes, transportKes })),
-      earlierUnits: i.swaps.map((s) => ({ name: s.fleetItem.name, registrationOrAssetCode: s.fleetItem.registrationOrAssetCode, from: s.onSiteFrom, to: s.onSiteTo })),
-      monthlyRate: i.monthlyRateSnapshot,
-      mobilizationFee: i.mobilizationFee,
-      deliveryLabel: quotedLabel(i),
-      startMeterReading: i.startMeterReading,
-      endMeterReading: i.endMeterReading,
-    })),
+    machines: items.map((i) => {
+      const hire = lineHire(i)
+      return {
+        id: i.id,
+        name: i.fleetItem.name,
+        category: i.fleetItem.category,
+        registrationOrAssetCode: i.fleetItem.registrationOrAssetCode,
+        meterUnit: i.fleetItem.meterUnit,
+        itemStatus: i.itemStatus,
+        leaseUnit: i.leaseUnit,
+        startDate: i.startDate,
+        duration: i.duration,
+        durationMonths: i.durationMonths,
+        activatedAt: i.activatedAt,
+        endDate: i.endDate,
+        overdue: isLate(i, now),
+        returnedAt: i.returnedAt,
+        paidThroughDate: i.itemStatus === 'ON_SITE' ? i.paidThroughDate : null,
+        paidMonths: paidThrough(b, i).months,
+        // Staff notes stay with staff.
+        breakdowns: i.breakdowns.map(({ id, category, reportedAt, resolvedAt, downtimeDays, daysAdded, creditKes, transportKes }) => ({ id, category, reportedAt, resolvedAt, downtimeDays, daysAdded, creditKes, transportKes })),
+        earlierUnits: i.swaps.map((s) => ({ name: s.fleetItem.name, registrationOrAssetCode: s.fleetItem.registrationOrAssetCode, from: s.onSiteFrom, to: s.onSiteTo })),
+        monthlyRate: i.monthlyRateSnapshot,
+        dailyRate: i.dailyRateSnapshot,
+        hireSubtotal: hire.hireSubtotal,
+        monthlyCapApplied: hire.monthlyCapApplied,
+        mobilizationFee: i.mobilizationFee,
+        deliveryLabel: quotedLabel(i),
+        startMeterReading: i.startMeterReading,
+        endMeterReading: i.endMeterReading,
+      }
+    }),
     clientName: b.clientName,
     companyName: b.companyName,
     siteLocation: b.siteLocation,
@@ -166,7 +202,7 @@ router.get('/:referenceCode', lookupLimiter, async (req, res) => {
     /** The PIN itself is never sent back. */
     hasKraPin: b.kraPin !== null,
     smsUpdates: b.clientPhone !== null && isKenyan(b.clientPhone),
-    quote: b.totalQuoteAmount === null ? null : { rental, mobilization, ...adjustments(items), vatRate: b.vatRate, vatAmount: b.vatAmount, total: b.totalQuoteAmount, upfrontDue: upfrontDue(b) },
+    quote: b.totalQuoteAmount === null ? null : { rental, mobilization, ...adjustments(items), vatRate: b.vatRate, vatAmount: b.vatAmount, total: b.totalQuoteAmount, upfrontDue: upfrontDue(b), monthlyCapApplied },
     amountPaid: netPaid(b),
     nextPayment: b.status === 'ACTIVE' || b.status === 'OVERDUE' ? nextPayment(b, now) : null,
     payments: b.payments.map((p) => ({ reference: p.mpesaOrBankRef, amountKes: p.amountKes, date: p.paidAt })),

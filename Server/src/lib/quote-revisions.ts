@@ -1,11 +1,26 @@
 import type { DeliveryBasis, QuoteRevision } from '@prisma/client'
 import { deliveryOf } from './delivery'
 import { formatDate } from './dates'
-import { calculateQuote, formatKes, percent, upfrontDue, type Line } from './pricing'
+import { calculateQuote, formatKes, lineDuration, lineHire, lineUnit, percent, upfrontDue, type LeaseUnit, type Line } from './pricing'
 
 /** Everything a quote said on the day it was sent. Saved with each version and never changed. */
+export interface SnapshotMachine {
+  itemId: string
+  name: string
+  plate: string
+  startDate: string | null
+  durationMonths: number
+  leaseUnit?: LeaseUnit
+  duration?: number
+  monthlyRate: number
+  dailyRate?: number | null
+  monthlyCapApplied?: boolean
+  mobilizationFee: number
+  deliveryLabel: string
+}
+
 export interface Snapshot {
-  machines: { itemId: string; name: string; plate: string; startDate: string | null; durationMonths: number; monthlyRate: number; mobilizationFee: number; deliveryLabel: string }[]
+  machines: SnapshotMachine[]
   rental: number
   mobilization: number
   vatRate: number | null
@@ -20,15 +35,36 @@ type QuotedLine = Line & { id: string; removedAt: Date | null; startDate: Date |
 export function snapshotOf(lines: QuotedLine[], terms: Pick<Snapshot, 'vatRate' | 'deliveryBasis' | 'breakdownCreditDivisor'>): Snapshot {
   const { rental, mobilization, vatAmount, total } = calculateQuote(lines, terms.vatRate)
   return {
-    machines: lines.map((l) => ({
-      itemId: l.id, name: l.fleetItem.name, plate: l.fleetItem.registrationOrAssetCode, startDate: l.startDate?.toISOString() ?? null, durationMonths: l.durationMonths,
-      monthlyRate: l.monthlyRateSnapshot, mobilizationFee: l.mobilizationFee ?? 0, deliveryLabel: l.deliveryLabel ?? 'Delivery',
-    })),
+    machines: lines.map((l): SnapshotMachine => {
+      const base: SnapshotMachine = {
+        itemId: l.id,
+        name: l.fleetItem.name,
+        plate: l.fleetItem.registrationOrAssetCode,
+        startDate: l.startDate?.toISOString() ?? null,
+        durationMonths: l.durationMonths,
+        monthlyRate: l.monthlyRateSnapshot,
+        mobilizationFee: l.mobilizationFee ?? 0,
+        deliveryLabel: l.deliveryLabel ?? 'Delivery',
+      }
+      if (lineUnit(l) === 'DAYS') {
+        const { monthlyCapApplied } = lineHire(l)
+        return {
+          ...base,
+          leaseUnit: 'DAYS',
+          duration: lineDuration(l),
+          dailyRate: l.dailyRateSnapshot ?? null,
+          monthlyCapApplied,
+        }
+      }
+      return base
+    }),
     rental, mobilization, vatAmount, total, upfrontDue: upfrontDue({ vatRate: terms.vatRate, items: lines }), ...terms,
   }
 }
 
 const months = (n: number) => `${n} ${n === 1 ? 'month' : 'months'}`
+const days = (n: number) => `${n} ${n === 1 ? 'day' : 'days'}`
+const term = (m: SnapshotMachine) => ((m.leaseUnit ?? 'MONTHS') === 'DAYS' ? days(m.duration ?? m.durationMonths) : months(m.duration ?? m.durationMonths))
 const start = (iso: string | null) => (iso ? formatDate(new Date(iso)) : 'a date to be agreed')
 
 /** What is different between two versions, in sentences that client and staff both read. Empty if nothing is. */
@@ -48,9 +84,13 @@ export function whatChanged(before: Snapshot, after: Snapshot): string[] {
     }
     const about = after.machines.length > 1 || before.machines.length > 1 ? `${now.plate}, ` : ''
     const line = (label: string, from: string, to: string) => say(about ? about + label : label.charAt(0).toUpperCase() + label.slice(1), from, to)
-    line('monthly rate', formatKes(old.monthlyRate), formatKes(now.monthlyRate))
+    if ((now.leaseUnit ?? 'MONTHS') === 'DAYS' && (old.leaseUnit ?? 'MONTHS') === 'DAYS') {
+      line('daily rate', formatKes(old.dailyRate ?? 0), formatKes(now.dailyRate ?? 0))
+    } else {
+      line('monthly rate', formatKes(old.monthlyRate), formatKes(now.monthlyRate))
+    }
     line('start date', start(old.startDate), start(now.startDate))
-    line('length of hire', months(old.durationMonths), months(now.durationMonths))
+    line('length of hire', term(old), term(now))
     line('delivery price', formatKes(old.mobilizationFee), formatKes(now.mobilizationFee))
     line('type of delivery', old.deliveryLabel.toLowerCase(), now.deliveryLabel.toLowerCase())
   }

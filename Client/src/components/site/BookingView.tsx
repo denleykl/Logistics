@@ -5,7 +5,7 @@ import Machine from '@/components/ui/Machine'
 import Notice from '@/components/ui/Notice'
 import { EarlierVersions, Figures, WhatChanged } from '@/components/ui/QuoteVersions'
 import StatusPill from '@/components/ui/StatusPill'
-import { capitalise, clientNames, date, dateTime, kes, meter, months, percent } from '@/lib/format'
+import { capitalise, clientNames, date, dateTime, days, hireLength, kes, meter, months, percent } from '@/lib/format'
 import type { Business, FullBooking, LimitedBooking, NextPayment, PaymentInstructions, PublicRevision, TrackedBooking, TrackedMachine } from '@/lib/types'
 import BookingDocument, { documentName } from './BookingDocument'
 import BookingMessages from './BookingMessages'
@@ -57,7 +57,7 @@ function nextStep(b: FullBooking): ReactNode {
 
 /** Where one machine is, in a few words. */
 function whereabouts(m: TrackedMachine): ReactNode {
-  const term = `${months(m.durationMonths)} from ${date(m.startDate)}`
+  const term = `${hireLength(m)} from ${date(m.startDate)}`
   switch (m.itemStatus) {
     case 'RESERVED':
       return <>Reserved for you. {term}</>
@@ -79,7 +79,7 @@ function Machines({ machines }: { machines: TrackedMachine[] }) {
           <div className="min-w-0">
             <p className="flex flex-wrap items-center gap-x-3 gap-y-1"><span className="font-semibold">{m.name}</span><span className="plate text-xs">{m.registrationOrAssetCode}</span></p>
             <p className="mt-1 text-[0.9375rem]">{whereabouts(m)}</p>
-            {m.paidThroughDate && <p className="text-[0.9375rem] text-muted">{m.paidMonths >= m.durationMonths ? 'Fully paid' : `Paid through ${date(m.paidThroughDate)}`}</p>}
+            {m.paidThroughDate && <p className="text-[0.9375rem] text-muted">{m.paidMonths >= (m.duration ?? m.durationMonths) ? 'Fully paid' : `Paid through ${date(m.paidThroughDate)}`}</p>}
             {m.earlierUnits.map((u) => <p key={u.to} className="text-[0.9375rem] text-muted">Replaced {u.name}, {u.registrationOrAssetCode}, on {date(u.to)}</p>)}
             {m.breakdowns.map((log) => <p key={log.id} className={`text-[0.9375rem] ${log.resolvedAt ? 'text-muted' : 'font-semibold text-amber-text'}`}>{breakdownText(log)}</p>)}
             {m.startMeterReading !== null && <p className="text-[0.9375rem] text-muted">Meter at delivery {meter(m.startMeterReading, m.meterUnit)}{m.endMeterReading !== null && <>, at return {meter(m.endMeterReading, m.meterUnit)}</>}</p>}
@@ -90,13 +90,13 @@ function Machines({ machines }: { machines: TrackedMachine[] }) {
   )
 }
 
-function HowToPay({ pay, due, delivery, next, reserved, several }: { pay: PaymentInstructions; due: number; delivery: string; next: NextPayment | null; reserved: boolean; several: boolean }) {
+function HowToPay({ pay, due, delivery, next, reserved, several, upfrontBasis }: { pay: PaymentInstructions; due: number; delivery: string; next: NextPayment | null; reserved: boolean; several: boolean; upfrontBasis: string }) {
   const { phone, email } = pay.contact
   return (
     <section className="bg-white p-5 sm:p-7">
       <h2 className="title text-xl">How to pay</h2>
       {pay.demoNote && <Notice className="mt-3" tone="warning">{pay.demoNote}</Notice>}
-      {due > 0 && <p className="mt-1 text-muted">Pay <strong className="tabular text-ink">{kes(due)}</strong> (first month plus {delivery}{several && ', for all your machines together'}) before delivery.{!reserved && ` To keep your money safe, please pay only after we confirm that ${several ? 'your machines are' : 'the machine is'} reserved for you.`}</p>}
+      {due > 0 && <p className="mt-1 text-muted">Pay <strong className="tabular text-ink">{kes(due)}</strong> ({upfrontBasis} plus {delivery}{several && ', for all your machines together'}) before delivery.{!reserved && ` To keep your money safe, please pay only after we confirm that ${several ? 'your machines are' : 'the machine is'} reserved for you.`}</p>}
       {next && <p className="mt-1 text-muted">{next.late ? 'Due since' : 'Your next payment is due by'} {date(next.dueDate)}: <strong className="tabular text-ink">{kes(next.amountKes)}</strong>.</p>}
       {!pay.mpesa && !pay.bank && (
         <Notice className="mt-4" tone="warning">
@@ -189,7 +189,17 @@ function Full({ booking: b, business, trackingKey }: { booking: FullBooking; bus
           {b.quoteOutdated && version ? <div className="mt-2"><Figures snapshot={version.snapshot} /></div> : <Ledger className="mt-2">
             {b.machines.map((m) => (
               <Fragment key={m.id}>
-                <LedgerRow label={<>{several && <span className="block font-semibold text-ink">{m.name}</span>}{months(m.durationMonths)} × {kes(m.monthlyRate)}</>} value={kes(m.monthlyRate * m.durationMonths)} />
+                <LedgerRow
+                  label={
+                    <>
+                      {several && <span className="block font-semibold text-ink">{m.name}</span>}
+                      {m.leaseUnit === 'DAYS'
+                        ? <>{days(m.duration)} × {kes(m.dailyRate ?? 0)}{m.monthlyCapApplied && <span className="ml-1.5 font-semibold text-emerald">(monthly cap applied)</span>}</>
+                        : <>{months(m.duration ?? m.durationMonths)} × {kes(m.monthlyRate)}</>}
+                    </>
+                  }
+                  value={kes(m.hireSubtotal)}
+                />
                 {several && m.mobilizationFee !== null && <LedgerRow label={`${m.deliveryLabel}, ${m.registrationOrAssetCode}`} value={kes(m.mobilizationFee)} />}
               </Fragment>
             ))}
@@ -221,7 +231,23 @@ function Full({ booking: b, business, trackingKey }: { booking: FullBooking; bus
         </section>
       </div>
 
-      {b.paymentInstructions && b.quote && !b.quoteOutdated && balance > 0 && <HowToPay pay={b.paymentInstructions} delivery={b.delivery.term} due={b.nextPayment ? 0 : Math.max(0, b.quote.upfrontDue - b.amountPaid)} next={b.nextPayment} reserved={b.status !== 'QUOTED'} several={several} />}
+      {b.paymentInstructions && b.quote && !b.quoteOutdated && balance > 0 && (
+        <HowToPay
+          pay={b.paymentInstructions}
+          delivery={b.delivery.term}
+          due={b.nextPayment ? 0 : Math.max(0, b.quote.upfrontDue - b.amountPaid)}
+          next={b.nextPayment}
+          reserved={b.status !== 'QUOTED'}
+          several={several}
+          upfrontBasis={
+            b.machines.every((m) => m.leaseUnit === 'DAYS')
+              ? '100% upfront: full hire'
+              : b.machines.every((m) => m.leaseUnit !== 'DAYS')
+                ? 'first month'
+                : 'upfront payment'
+          }
+        />
+      )}
 
       <BookingMessages referenceCode={b.referenceCode} trackingKey={trackingKey} messages={b.messages} business={business} />
 

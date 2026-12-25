@@ -6,8 +6,8 @@ import Dialog from '@/components/ui/Dialog'
 import Field from '@/components/ui/Field'
 import { Ledger, LedgerRow } from '@/components/ui/Ledger'
 import Notice from '@/components/ui/Notice'
-import { capitalise, isoDay, kes, months } from '@/lib/format'
-import { previewQuote } from '@/lib/pricing'
+import { addDaysIso, capitalise, days, inclusiveDays, isoDay, kes, months } from '@/lib/format'
+import { previewLineHire, previewQuote } from '@/lib/pricing'
 import { quoteDraft, quoteList, type Client, type Dates } from '@/lib/quote-list'
 import { RequestError, send } from '@/lib/request'
 import type { CatalogItem, Site, Terms } from '@/lib/types'
@@ -51,14 +51,23 @@ export default function QuoteDialog({ machines, terms, site, onClose }: Props) {
     value: client[key],
     onChange: (e: { target: { value: string } }) => quoteDraft.setClient({ [key]: e.target.value }),
   })
-  const noDates: Dates = { startDate: '', durationMonths: limits.minHireMonths }
-  const datesOf = (id: string): Dates => {
-    const { startDate, durationMonths } = dates[id] ?? noDates
-    // A draft can be left open overnight, or be older than a change of rules.
-    return { startDate: startDate < today ? '' : startDate, durationMonths: Math.min(limits.maxHireMonths, Math.max(limits.minHireMonths, durationMonths)) }
+  const noDates: Dates = { leaseUnit: 'MONTHS', startDate: '', endDate: '', durationMonths: limits.minHireMonths }
+  const datesOf = (m: CatalogItem): Dates => {
+    const saved = dates[m.id] ?? noDates
+    const leaseUnit = saved.leaseUnit === 'DAYS' && m.dailyRateKes !== null ? 'DAYS' : 'MONTHS'
+    const startDate = saved.startDate < today ? '' : saved.startDate
+    const endDate = saved.endDate < today ? '' : saved.endDate
+    return {
+      leaseUnit,
+      startDate,
+      endDate,
+      durationMonths: Math.min(limits.maxHireMonths, Math.max(limits.minHireMonths, saved.durationMonths)),
+    }
   }
-  const setDatesOf = (id: string, change: Partial<Dates>) => quoteDraft.setDates({ [id]: { ...datesOf(id), ...change } })
+  const setDatesOf = (m: CatalogItem, change: Partial<Dates>) => quoteDraft.setDates({ [m.id]: { ...datesOf(m), ...change } })
   const fieldError = (key: string) => error?.fields[key]
+
+  const daySpanOf = (d: Dates) => (d.startDate && d.endDate ? inclusiveDays(d.startDate, d.endDate) : null)
 
   async function submit(event: FormEvent) {
     event.preventDefault()
@@ -67,7 +76,13 @@ export default function QuoteDialog({ machines, terms, site, onClose }: Props) {
     try {
       const sent = await send<{ referenceCode: string; trackingKey: string }>('/api/quote', 'POST', {
         ...client,
-        items: machines.map((m) => ({ fleetItemId: m.id, ...datesOf(m.id) })),
+        items: machines.map((m) => {
+          const d = datesOf(m)
+          if (d.leaseUnit === 'DAYS') {
+            return { fleetItemId: m.id, leaseUnit: 'DAYS', startDate: d.startDate, endDate: d.endDate }
+          }
+          return { fleetItemId: m.id, leaseUnit: 'MONTHS', startDate: d.startDate, durationMonths: d.durationMonths }
+        }),
         termsAccepted: accepted,
         termsVersion: terms.version,
       })
@@ -97,15 +112,49 @@ export default function QuoteDialog({ machines, terms, site, onClose }: Props) {
   if (!machines.length) return null
   const several = machines.length > 1
   const [first] = machines
-  const firstDates = datesOf(first.id)
-  const canCopyDates = several && firstDates.startDate && machines.some((m) => datesOf(m.id).startDate !== firstDates.startDate || datesOf(m.id).durationMonths !== firstDates.durationMonths)
-  const estimate = previewQuote(machines.map((m) => ({ monthlyRate: m.monthlyRateKes, months: datesOf(m.id).durationMonths, mobilizationFee: m.estimatedMobilizationKes })), null)
+  const firstDates = datesOf(first)
+  const canCopyDates =
+    several &&
+    firstDates.startDate &&
+    machines.some((m) => {
+      const targetUnit = firstDates.leaseUnit === 'DAYS' && m.dailyRateKes === null ? 'MONTHS' : firstDates.leaseUnit
+      const d = datesOf(m)
+      return d.leaseUnit !== targetUnit || d.startDate !== firstDates.startDate || d.endDate !== firstDates.endDate || d.durationMonths !== firstDates.durationMonths
+    })
+
+  const previewLines = machines.map((m) => {
+    const d = datesOf(m)
+    const span = d.leaseUnit === 'DAYS' ? daySpanOf(d) : null
+    const validDays = span !== null && span >= limits.minHireDays && span <= limits.maxHireDays ? span : 0
+    return {
+      machine: m,
+      d,
+      span,
+      leaseUnit: d.leaseUnit,
+      monthlyRate: m.monthlyRateKes,
+      dailyRate: m.dailyRateKes,
+      duration: d.leaseUnit === 'DAYS' ? validDays : d.durationMonths,
+      mobilizationFee: m.estimatedMobilizationKes,
+    }
+  })
+  const estimate = previewQuote(previewLines, null)
+  const hasDaily = previewLines.some((l) => l.leaseUnit === 'DAYS')
   const transportKnown = machines.every((m) => m.estimatedMobilizationKes > 0)
 
   return (
     <Dialog
       title={several ? `Get a quote for ${machines.length} machines` : `Get a quote for the ${first.name}`}
-      description={several ? 'One request and one reference for all of them.' : <>{kes(first.monthlyRateKes)} a month. <span className="plate text-xs">{first.registrationOrAssetCode}</span></>}
+      description={
+        several ? (
+          'One request and one reference for all of them.'
+        ) : (
+          <>
+            {kes(first.monthlyRateKes)} / month
+            {first.dailyRateKes !== null && <> · {kes(first.dailyRateKes)} / day</>}.{' '}
+            <span className="plate text-xs">{first.registrationOrAssetCode}</span>
+          </>
+        )
+      }
       onClose={onClose}
     >
       <form ref={formRef} onSubmit={submit} noValidate className="space-y-8">
@@ -115,26 +164,133 @@ export default function QuoteDialog({ machines, terms, site, onClose }: Props) {
           <ul className={several ? 'mb-5 border-t border-line' : 'mb-4'}>
             {machines.map((m, i) => {
               const gone = fieldError(`items.${i}.fleetItemId`)
+              const d = datesOf(m)
+              const supportsDaily = m.dailyRateKes !== null
+              const span = d.leaseUnit === 'DAYS' ? daySpanOf(d) : null
+              const validSpan = span !== null && span >= limits.minHireDays && span <= limits.maxHireDays
+              const lineCalc = d.leaseUnit === 'DAYS' && validSpan
+                ? previewLineHire({ leaseUnit: 'DAYS', monthlyRate: m.monthlyRateKes, dailyRate: m.dailyRateKes, duration: span })
+                : null
+              const maxEnd = d.startDate ? addDaysIso(d.startDate, limits.maxHireDays - 1) : undefined
               return (
                 <li key={m.id} role="group" aria-label={`${m.name}, ${m.registrationOrAssetCode}`} className={several ? 'border-b border-line py-4' : ''}>
                   {several && (
                     <div className="mb-3 flex items-start justify-between gap-4">
-                      <p><span className="font-semibold">{m.name}</span> <span className="plate ml-1 text-xs">{m.registrationOrAssetCode}</span><br /><span className="tabular text-[0.9375rem] text-muted">{kes(m.monthlyRateKes)} a month</span>{gone && <><br /><span className="text-[0.9375rem] font-semibold text-red">{gone}</span></>}</p>
+                      <p>
+                        <span className="font-semibold">{m.name}</span> <span className="plate ml-1 text-xs">{m.registrationOrAssetCode}</span>
+                        <br />
+                        <span className="tabular text-[0.9375rem] text-muted">
+                          {kes(m.monthlyRateKes)} / month{m.dailyRateKes !== null && <> · {kes(m.dailyRateKes)} / day</>}
+                        </span>
+                        {gone && <><br /><span className="text-[0.9375rem] font-semibold text-red">{gone}</span></>}
+                      </p>
                       <button type="button" className="link text-[0.9375rem] font-semibold" onClick={() => {
-                        setError(null) // Messages are numbered by position, which has just changed.
+                        setError(null)
                         quoteList.remove(m.id)
                       }}>Remove<span className="sr-only"> {m.name}, {m.registrationOrAssetCode}</span></button>
                     </div>
                   )}
-                  <div className="grid grid-cols-2 gap-x-5 gap-y-4">
-                    <Field label={several ? 'Start date' : 'When would you like it?'} error={fieldError(`items.${i}.startDate`)}>
-                      <input type="date" min={today} value={datesOf(m.id).startDate} onChange={(e) => setDatesOf(m.id, { startDate: e.target.value })} />
-                    </Field>
-                    <Field label={several ? 'For how long' : 'How long do you need it?'} error={fieldError(`items.${i}.durationMonths`)}>
-                      <select value={datesOf(m.id).durationMonths} onChange={(e) => setDatesOf(m.id, { durationMonths: Number(e.target.value) })}>{Array.from({ length: limits.maxHireMonths - limits.minHireMonths + 1 }, (_, n) => limits.minHireMonths + n).map((n) => <option key={n} value={n}>{months(n)}</option>)}</select>
-                    </Field>
-                  </div>
-                  {i === 0 && canCopyDates && <button type="button" className="link mt-3 text-[0.9375rem] font-semibold" onClick={() => quoteDraft.setDates(Object.fromEntries(machines.map((other) => [other.id, firstDates])))}>Use these dates for every machine</button>}
+
+                  {supportsDaily && (
+                    <div role="group" aria-label={`Hire basis for ${m.name}`} className="mb-3 flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        aria-pressed={d.leaseUnit === 'MONTHS'}
+                        onClick={() => setDatesOf(m, { leaseUnit: 'MONTHS' })}
+                        className="chip"
+                      >
+                        Months ({kes(m.monthlyRateKes)}/mo)
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={d.leaseUnit === 'DAYS'}
+                        onClick={() => setDatesOf(m, { leaseUnit: 'DAYS', endDate: d.endDate || d.startDate })}
+                        className="chip"
+                      >
+                        Days ({kes(m.dailyRateKes!)}/day)
+                      </button>
+                      {fieldError(`items.${i}.leaseUnit`) && <span className="text-sm font-medium text-red">{fieldError(`items.${i}.leaseUnit`)}</span>}
+                    </div>
+                  )}
+
+                  {d.leaseUnit === 'DAYS' ? (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-2 gap-x-5 gap-y-4">
+                        <Field label="Start date" error={fieldError(`items.${i}.startDate`)}>
+                          <input
+                            type="date"
+                            min={today}
+                            value={d.startDate}
+                            onChange={(e) => {
+                              const nextStart = e.target.value
+                              const nextEnd = !d.endDate || d.endDate < nextStart ? nextStart : d.endDate
+                              setDatesOf(m, { startDate: nextStart, endDate: nextEnd })
+                            }}
+                          />
+                        </Field>
+                        <Field label="End date (inclusive)" error={fieldError(`items.${i}.endDate`) || fieldError(`items.${i}.duration`)}>
+                          <input
+                            type="date"
+                            min={d.startDate || today}
+                            max={maxEnd}
+                            value={d.endDate}
+                            onChange={(e) => setDatesOf(m, { endDate: e.target.value })}
+                          />
+                        </Field>
+                      </div>
+                      {span !== null && (
+                        <div className="tabular text-[0.9375rem]">
+                          {span < limits.minHireDays ? (
+                            <p className="font-medium text-red">End date must be on or after the start date.</p>
+                          ) : span > limits.maxHireDays ? (
+                            <p className="font-medium text-red">Short-term hires run for {days(limits.maxHireDays)} at most. Switch to Months for longer hires.</p>
+                          ) : lineCalc && (
+                            <p className="text-muted">
+                              <strong className="text-ink">{days(span)}</strong> (inclusive) · Estimated hire:{' '}
+                              <strong className="text-ink">{kes(lineCalc.hireSubtotal)}</strong>
+                              {lineCalc.monthlyCapApplied && (
+                                <span className="mt-1 block font-semibold text-emerald">
+                                  Monthly rate cap applied — capped at {kes(m.monthlyRateKes)} (saves {kes(lineCalc.rawHire - lineCalc.hireSubtotal)} vs {kes(lineCalc.rawHire)}).
+                                </span>
+                              )}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-x-5 gap-y-4">
+                      <Field label={several ? 'Start date' : 'When would you like it?'} error={fieldError(`items.${i}.startDate`)}>
+                        <input type="date" min={today} value={d.startDate} onChange={(e) => setDatesOf(m, { startDate: e.target.value })} />
+                      </Field>
+                      <Field label={several ? 'For how long' : 'How long do you need it?'} error={fieldError(`items.${i}.durationMonths`)}>
+                        <select value={d.durationMonths} onChange={(e) => setDatesOf(m, { durationMonths: Number(e.target.value) })}>
+                          {Array.from({ length: limits.maxHireMonths - limits.minHireMonths + 1 }, (_, n) => limits.minHireMonths + n).map((n) => (
+                            <option key={n} value={n}>{months(n)}</option>
+                          ))}
+                        </select>
+                      </Field>
+                    </div>
+                  )}
+
+                  {i === 0 && canCopyDates && (
+                    <button
+                      type="button"
+                      className="link mt-3 text-[0.9375rem] font-semibold"
+                      onClick={() =>
+                        quoteDraft.setDates(
+                          Object.fromEntries(
+                            machines.map((other) => [
+                              other.id,
+                              { ...firstDates, leaseUnit: firstDates.leaseUnit === 'DAYS' && other.dailyRateKes === null ? 'MONTHS' : firstDates.leaseUnit },
+                            ]),
+                          ),
+                        )
+                      }
+                    >
+                      Use these dates for every machine
+                    </button>
+                  )}
                 </li>
               )
             })}
@@ -155,13 +311,40 @@ export default function QuoteDialog({ machines, terms, site, onClose }: Props) {
         <section aria-labelledby="estimate" className="bg-paper px-5 py-4">
           <h3 id="estimate" className="title text-lg">What it should cost</h3>
           <Ledger className="mt-1">
-            {machines.map((m) => {
-              const { durationMonths } = datesOf(m.id)
-              return <LedgerRow key={m.id} label={`${several ? `${m.name}, ` : ''}${months(durationMonths)} × ${kes(m.monthlyRateKes)}`} value={kes(m.monthlyRateKes * durationMonths)} />
+            {previewLines.map((line) => {
+              const { machine: m, leaseUnit, duration } = line
+              if (leaseUnit === 'DAYS') {
+                const hire = previewLineHire(line)
+                return (
+                  <LedgerRow
+                    key={m.id}
+                    label={
+                      <>
+                        {several ? `${m.name}, ` : ''}
+                        {duration > 0 ? `${days(duration)} × ${kes(m.dailyRateKes!)}` : 'Choose start and end dates'}
+                        {hire.monthlyCapApplied && <span className="ml-1.5 font-semibold text-emerald">(monthly cap applied)</span>}
+                      </>
+                    }
+                    value={duration > 0 ? kes(hire.hireSubtotal) : '—'}
+                  />
+                )
+              }
+              return (
+                <LedgerRow
+                  key={m.id}
+                  label={`${several ? `${m.name}, ` : ''}${months(duration)} × ${kes(m.monthlyRateKes)}`}
+                  value={kes(m.monthlyRateKes * duration)}
+                />
+              )
             })}
             <LedgerRow label={`${several ? capitalise(delivery.term) : first.deliveryLabel} to site`} value={transportKnown ? `from ${kes(estimate.transport)}` : 'In your quote'} />
-            {several && <LedgerRow strong label="Estimate" value={`from ${kes(estimate.total)}`} />}
+            {(several || hasDaily) && <LedgerRow strong label="Estimate" value={`from ${kes(estimate.total)}`} />}
           </Ledger>
+          {hasDaily && (
+            <p className="mt-2 text-sm font-medium text-ink">
+              Short-term daily hires require 100% upfront payment (hire + delivery{estimate.monthlyCapApplied ? ', with the monthly rate cap applied' : ''}, plus VAT if applicable) before dispatch.
+            </p>
+          )}
           <p className="mt-2 text-sm text-muted">Your quote will show the exact delivery cost, and VAT if it applies.{delivery.note && ` ${delivery.note}`}</p>
         </section>
 

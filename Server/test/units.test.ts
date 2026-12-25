@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { balanceSummary, netPaid, nextPayment, overdueDays, owedBy, paidThrough, suggestedHoldoverFee, totalHoldover, totalRefunded, type BillableBooking, type BillableItem } from '../src/lib/billing'
-import { addMonths, daysBetween, nairobiDay, parseNairobiDay } from '../src/lib/dates'
+import { addInclusiveDays, addMonths, daysBetween, inclusiveDays, nairobiDay, parseNairobiDay } from '../src/lib/dates'
 import { normalizeKenyanPhone } from '../src/lib/phone'
-import { calculateQuote, upfrontDue } from '../src/lib/pricing'
+import { calculateQuote, lineHire, upfrontDue } from '../src/lib/pricing'
 import { poolConfig } from '../src/lib/prisma-config'
 
 test('phone numbers become +254', () => {
@@ -19,8 +19,8 @@ const VAT = 0.16
 test("Kamau's quote adds up, and so does one for several machines", () => {
   const line = (monthlyRateSnapshot: number, durationMonths: number, mobilizationFee: number, removedAt: Date | null = null) => ({ monthlyRateSnapshot, durationMonths, mobilizationFee, removedAt })
   const backhoe = line(720_000, 3, 40_000)
-  assert.deepEqual(calculateQuote([backhoe], null), { rental: 2_160_000, mobilization: 40_000, vatAmount: null, total: 2_200_000 })
-  assert.deepEqual(calculateQuote([backhoe], VAT), { rental: 2_160_000, mobilization: 40_000, vatAmount: 352_000, total: 2_552_000 })
+  assert.deepEqual(calculateQuote([backhoe], null), { rental: 2_160_000, mobilization: 40_000, vatAmount: null, total: 2_200_000, monthlyCapApplied: false })
+  assert.deepEqual(calculateQuote([backhoe], VAT), { rental: 2_160_000, mobilization: 40_000, vatAmount: 352_000, total: 2_552_000, monthlyCapApplied: false })
   assert.equal(upfrontDue({ vatRate: null, items: [backhoe] }), 760_000)
   assert.equal(upfrontDue({ vatRate: VAT, items: [backhoe] }), 881_600)
 
@@ -168,8 +168,8 @@ test('holdover fees integrate with calculateQuote, balanceSummary, owedBy, and n
   const active = item('b', '2027-01-05')
 
   // Quote totals include holdoverFeeKes with VAT applied once
-  assert.deepEqual(calculateQuote([returnedLate, active], null), { rental: 1_200_000, mobilization: 20_000, vatAmount: null, total: 1_250_000 })
-  assert.deepEqual(calculateQuote([returnedLate, active], VAT), { rental: 1_200_000, mobilization: 20_000, vatAmount: 200_000, total: 1_450_000 })
+  assert.deepEqual(calculateQuote([returnedLate, active], null), { rental: 1_200_000, mobilization: 20_000, vatAmount: null, total: 1_250_000, monthlyCapApplied: false })
+  assert.deepEqual(calculateQuote([returnedLate, active], VAT), { rental: 1_200_000, mobilization: 20_000, vatAmount: 200_000, total: 1_450_000, monthlyCapApplied: false })
   assert.equal(totalHoldover({ items: [returnedLate, active, { removedAt: new Date(), holdoverFeeKes: 99_999 }] }), 30_000)
 
   // balanceSummary avoids double counting when totalQuoteAmount is already set, and computes total when omitted
@@ -223,4 +223,75 @@ test('database connections: local is plain, remote is always encrypted', () => {
   assert.equal(supabase.max, 5)
   assert.ok(!/pgbouncer|connection_limit|sslmode/.test(supabase.connectionString!))
   assert.deepEqual(poolConfig('postgresql://u:p@db.example.com/db', 'CERT').ssl, { ca: 'CERT', rejectUnauthorized: true })
+})
+
+test('inclusive Nairobi day counting and end-of-day semantics for daily hires', () => {
+  const mon = parseNairobiDay('2026-12-21')!
+  const wed = parseNairobiDay('2026-12-23')!
+  assert.equal(inclusiveDays(mon, mon), 1, 'same-day hire is 1 inclusive day')
+  assert.equal(inclusiveDays(mon, wed), 3, 'Monday to Wednesday is 3 inclusive days')
+  // 23:00 EAT Monday (20:00Z) to 01:00 EAT Wednesday (22:00Z Tuesday) is still 3 Nairobi days
+  assert.equal(inclusiveDays(new Date('2026-12-21T20:00:00Z'), new Date('2026-12-22T22:00:00Z')), 3)
+
+  const oneDayEnd = addInclusiveDays(mon, 1)
+  assert.equal(nairobiDay(oneDayEnd), '2026-12-21')
+  assert.equal(inclusiveDays(mon, oneDayEnd), 1)
+  assert.equal(overdueDays({ endDate: oneDayEnd }, new Date('2026-12-21T15:00:00+03:00')), 0)
+  assert.equal(overdueDays({ endDate: oneDayEnd }, new Date('2026-12-22T00:01:00+03:00')), 1)
+
+  const threeDayEnd = addInclusiveDays(new Date('2026-12-21T10:30:00+03:00'), 3)
+  assert.equal(nairobiDay(threeDayEnd), '2026-12-23')
+  assert.equal(inclusiveDays(mon, threeDayEnd), 3)
+  assert.equal(overdueDays({ endDate: threeDayEnd }, new Date('2026-12-23T23:00:00+03:00')), 0)
+  assert.equal(overdueDays({ endDate: threeDayEnd }, new Date('2026-12-24T08:00:00+03:00')), 1)
+})
+
+test('daily pricing applies monthly cap, 100% upfront, mixed DAYS + MONTHS totals, and daily holdover fee', () => {
+  const shortHire: BillableItem = {
+    id: 'd1', leaseUnit: 'DAYS', duration: 3, durationMonths: 0,
+    monthlyRateSnapshot: 720_000, dailyRateSnapshot: 40_000, mobilizationFee: 25_000,
+    removedAt: null, activatedAt: parseNairobiDay('2027-01-10'), endDate: addInclusiveDays(parseNairobiDay('2027-01-10')!, 3),
+    returnedAt: null, breakdowns: [],
+  }
+  const cappedHire: BillableItem = {
+    ...shortHire, id: 'd2', duration: 20,
+    endDate: addInclusiveDays(parseNairobiDay('2027-01-10')!, 20),
+  }
+  const monthlyHire: BillableItem = {
+    id: 'm1', leaseUnit: 'MONTHS', duration: 3, durationMonths: 3,
+    monthlyRateSnapshot: 300_000, dailyRateSnapshot: null, mobilizationFee: 15_000,
+    removedAt: null, activatedAt: parseNairobiDay('2027-01-10'), returnedAt: null, breakdowns: [],
+  }
+
+  // Uncapped 3-day hire: 3 * 40,000 = 120,000 + 25,000 mob = 145,000 (100% upfront)
+  assert.deepEqual(lineHire(shortHire), { rawHire: 120_000, hireSubtotal: 120_000, monthlyCapApplied: false })
+  assert.deepEqual(calculateQuote([shortHire], null), { rental: 120_000, mobilization: 25_000, vatAmount: null, total: 145_000, monthlyCapApplied: false })
+  assert.equal(upfrontDue({ vatRate: null, items: [shortHire] }), 145_000)
+  assert.deepEqual(calculateQuote([shortHire], VAT), { rental: 120_000, mobilization: 25_000, vatAmount: 23_200, total: 168_200, monthlyCapApplied: false })
+  assert.equal(upfrontDue({ vatRate: VAT, items: [shortHire] }), 168_200)
+
+  // Capped 20-day hire: raw 800,000 -> capped at 720,000 + 25,000 mob = 745,000 (100% upfront)
+  assert.deepEqual(lineHire(cappedHire), { rawHire: 800_000, hireSubtotal: 720_000, monthlyCapApplied: true })
+  assert.deepEqual(calculateQuote([cappedHire], null), { rental: 720_000, mobilization: 25_000, vatAmount: null, total: 745_000, monthlyCapApplied: true })
+  assert.equal(upfrontDue({ vatRate: null, items: [cappedHire] }), 745_000)
+  assert.equal(upfrontDue({ vatRate: VAT, items: [cappedHire] }), Math.round(745_000 * 1.16))
+
+  // Mixed DAYS + MONTHS booking: upfront = 100% of DAYS item + month 1 of MONTHS item + all mobilization
+  assert.deepEqual(calculateQuote([shortHire, monthlyHire], null), {
+    rental: 120_000 + 900_000, mobilization: 40_000, vatAmount: null, total: 1_060_000, monthlyCapApplied: false,
+  })
+  assert.equal(upfrontDue({ vatRate: null, items: [shortHire, monthlyHire] }), 120_000 + 25_000 + 300_000 + 15_000)
+  assert.equal(upfrontDue({ vatRate: VAT, items: [shortHire, monthlyHire] }), Math.round((120_000 + 25_000 + 300_000 + 15_000) * 1.16))
+
+  // Billing: once upfront is paid, DAYS item is paid through its full endDate (no recurring instalments)
+  const dailyPaid: BillableBooking = { vatRate: null, amountPaid: 145_000, items: [shortHire] }
+  assert.equal(paidThrough(dailyPaid, shortHire).months, 3)
+  assert.equal(nairobiDay(paidThrough(dailyPaid, shortHire).date!), '2027-01-12')
+  assert.equal(owedBy(dailyPaid, parseNairobiDay('2027-01-12')!), 0)
+  assert.equal(nextPayment(dailyPaid, parseNairobiDay('2027-01-11')!), null)
+
+  // Overdue holdover fee for DAYS uses dailyRateSnapshot, falling back to monthlyRateSnapshot / divisor if absent
+  assert.equal(suggestedHoldoverFee(720_000, 3, 30, { leaseUnit: 'DAYS', dailyRateSnapshot: 40_000 }), 120_000)
+  assert.equal(suggestedHoldoverFee(720_000, 3, 30, { leaseUnit: 'DAYS', dailyRateSnapshot: null }), 72_000)
+  assert.equal(suggestedHoldoverFee(720_000, 3, 30, { leaseUnit: 'MONTHS', dailyRateSnapshot: 40_000 }), 72_000)
 })

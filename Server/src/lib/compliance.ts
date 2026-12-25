@@ -1,5 +1,6 @@
 import type { FleetItem } from '@prisma/client'
-import { addDays, addMonths, formatDate, nairobiDay } from './dates'
+import { addDays, addInclusiveDays, addMonths, formatDate, nairobiDay } from './dates'
+import type { LeaseUnit } from './pricing'
 import { HttpError } from './errors'
 
 export const COMPLIANCE_ALERT_DAYS = 14
@@ -36,14 +37,15 @@ export function assertComplianceCurrent(unit: ComplianceUnit, now: Date, verb: s
 
 /** Soft warnings returned when approving a booking whose machines have lapsed or soon-expiring papers. */
 export function approvalComplianceWarnings(
-  items: { fleetItem: ComplianceUnit; startDate: Date | null; durationMonths: number }[],
+  items: { fleetItem: ComplianceUnit; startDate: Date | null; leaseUnit?: LeaseUnit; duration?: number; durationMonths: number }[],
   now = new Date(),
 ): string[] {
   const today = nairobiDay(now)
   const warnings: string[] = []
   for (const item of items) {
     const base = item.startDate && nairobiDay(item.startDate) > today ? item.startDate : now
-    const expectedEnd = addMonths(base, item.durationMonths)
+    const count = item.duration ?? item.durationMonths
+    const expectedEnd = item.leaseUnit === 'DAYS' ? addInclusiveDays(base, count) : addMonths(base, count)
     const endDay = nairobiDay(expectedEnd)
     for (const { label, expiry } of docsOf(item.fleetItem)) {
       if (!expiry) continue

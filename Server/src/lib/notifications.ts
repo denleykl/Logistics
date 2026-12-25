@@ -9,7 +9,7 @@ import { capitalise, deliveryOf, quotedLabel } from './delivery'
 import { sendEmail, type DeliveryResult } from './email'
 import { isKenyan } from './phone'
 import { paymentInstructions } from './payment-instructions'
-import { formatKes, liveItems, percent, upfrontDue } from './pricing'
+import { formatKes, lineDuration, lineHire, lineUnit, liveItems, percent, upfrontDue } from './pricing'
 import { prisma } from './prisma'
 import { currentRevision } from './quote-revisions'
 import { sendSms } from './sms'
@@ -38,6 +38,8 @@ export interface Details {
   reason?: string
   /** Months added by an extension. */
   months?: number
+  /** Days added by a short-term extension. */
+  days?: number
   /** The breakdown that was just closed. */
   breakdown?: BreakdownLog
 }
@@ -75,6 +77,8 @@ const smsPhone = () => (business.phone ? ` ${business.phone}` : '')
 const earliestEnd = (items: ItemWithUnit[]) => items.map((i) => i.endDate).filter((d) => d !== null).sort((a, b) => a.getTime() - b.getTime())[0]
 const day = (date: Date | null | undefined) => (date ? formatDate(date) : 'a date to be confirmed')
 const days = (n: number) => `${n} ${n === 1 ? 'day' : 'days'}`
+const termText = (i: ItemWithUnit) => (lineUnit(i) === 'DAYS' ? days(lineDuration(i)) : months(lineDuration(i)))
+const rateText = (i: ItemWithUnit) => (lineUnit(i) === 'DAYS' ? `${formatKes(i.dailyRateSnapshot ?? 0)} a day` : `${formatKes(i.monthlyRateSnapshot)} a month`)
 
 /** What a closed breakdown means for the client's lease: one sentence for email, one short one for SMS. */
 function outcome(b: BookingWithItems, item: ItemWithUnit, log: BreakdownLog): { rows: Row[]; email: string; sms: string } {
@@ -117,7 +121,7 @@ function paymentSms(b: BookingWithItems) {
 
 const noPaymentDetails = 'Our finance team will send you payment details. Do not pay anyone until you have them from us.'
 
-export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt, items: about, reason, months: addedMonths, breakdown }: Details = {}): Message {
+export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt, items: about, reason, months: addedMonths, days: addedDays, breakdown }: Details = {}): Message {
   const url = trackingUrl(b.referenceCode)
   const ref = b.referenceCode
   const hello = `Hello ${b.clientName},`
@@ -142,7 +146,7 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
         intro: [hello, 'We are working out delivery to your site and will send your full quote next. There is nothing to pay at this stage.'],
         rows: [
           ['Reference', ref],
-          ...items.map((i): Row => [unitLabel(i.fleetItem), `${months(i.durationMonths)}${i.startDate ? ` from ${formatDate(i.startDate)}` : ''}, ${formatKes(i.monthlyRateSnapshot)} a month`]),
+          ...items.map((i): Row => [unitLabel(i.fleetItem), `${termText(i)}${i.startDate ? ` from ${formatDate(i.startDate)}` : ''}, ${rateText(i)}`]),
           ['Delivery site', b.siteLocation],
         ],
         outro: [`The ${machine} ${is} not reserved yet. Once you are happy with the quote, tell us and we will reserve ${it} for you.`, contactLine()],
@@ -164,15 +168,30 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
           ...(newVersion ? [changes.length ? `What changed: ${changes.join(' ')}` : 'The figures are the same as before.'] : []),
         ],
         rows: [
-          ...items.flatMap((i): Row[] => [
-            [`${one ? '' : `${unitLabel(i.fleetItem)}: `}${months(i.durationMonths)} × ${formatKes(i.monthlyRateSnapshot)}`, formatKes(i.durationMonths * i.monthlyRateSnapshot)],
-            [`${quotedLabel(i)}${one ? ' to your site' : `, ${i.fleetItem.registrationOrAssetCode}`} (mobilization)`, formatKes(i.mobilizationFee ?? 0)],
-          ]),
+          ...items.flatMap((i): Row[] => {
+            const hire = lineHire(i)
+            const hireLabel = lineUnit(i) === 'DAYS'
+              ? `${one ? '' : `${unitLabel(i.fleetItem)}: `}${days(lineDuration(i))} × ${formatKes(i.dailyRateSnapshot ?? 0)}${hire.monthlyCapApplied ? ' (capped at monthly rate)' : ''}`
+              : `${one ? '' : `${unitLabel(i.fleetItem)}: `}${months(lineDuration(i))} × ${formatKes(i.monthlyRateSnapshot)}`
+            return [
+              [hireLabel, formatKes(hire.hireSubtotal)],
+              [`${quotedLabel(i)}${one ? ' to your site' : `, ${i.fleetItem.registrationOrAssetCode}`} (mobilization)`, formatKes(i.mobilizationFee ?? 0)],
+            ]
+          }),
           ...(vat ? [[vat, formatKes(b.vatAmount ?? 0)] as Row] : []),
         ],
         total: ['Total', formatKes(b.totalQuoteAmount ?? 0)],
         outro: [
-          `When you are ready, accept the quote on your booking page, send us your LPO or call us. We then reserve the ${machine} for you. The first month plus ${delivery.term}${one ? '' : ' for all of them'} (${formatKes(due)}) is then due before we deliver.`,
+          (() => {
+            const allDays = items.every((i) => lineUnit(i) === 'DAYS')
+            const allMonths = items.every((i) => lineUnit(i) === 'MONTHS')
+            const upfrontWords = allDays
+              ? `The full hire plus ${delivery.term}${one ? '' : ' for all of them'} (${formatKes(due)}, 100% upfront)`
+              : allMonths
+                ? `The first month plus ${delivery.term}${one ? '' : ' for all of them'} (${formatKes(due)})`
+                : `The upfront payment plus ${delivery.term} for all of them (${formatKes(due)})`
+            return `When you are ready, accept the quote on your booking page, send us your LPO or call us. We then reserve the ${machine} for you. ${upfrontWords} is then due before we deliver.`
+          })(),
           ...(delivery.note ? [delivery.note] : []),
           paymentRows(b).length ? `To keep your money safe, please pay only after we confirm that the ${machine} ${is} reserved for you, and only to these details:` : noPaymentDetails,
         ],
@@ -189,10 +208,21 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
         heading: `Your ${machine} ${is} reserved`,
         intro: [hello, `${capitalise(yours)} ${is} now held for you${deadline ? ` until ${deadline}` : ''}. After that ${one ? 'it' : 'they'} may go to another client, so if you need more time, please call us before then.`],
         rows: [
-          ...(one ? [] : items.map((i): Row => [unitLabel(i.fleetItem), `${formatKes(i.monthlyRateSnapshot)} + ${formatKes(i.mobilizationFee ?? 0)} ${delivery.term}`])),
+          ...(one ? [] : items.map((i): Row => [
+            unitLabel(i.fleetItem),
+            `${formatKes(lineUnit(i) === 'DAYS' ? lineHire(i).hireSubtotal : i.monthlyRateSnapshot)} + ${formatKes(i.mobilizationFee ?? 0)} ${delivery.term}`,
+          ])),
           ...(vat && !one ? [[vat, 'Included in the amount below'] as Row] : []),
         ],
-        total: [one ? `Due now (first month + ${delivery.term})` : `Due now (first month + ${delivery.term}, all machines)`, formatKes(due)],
+        total: [
+          (() => {
+            const allDays = items.every((i) => lineUnit(i) === 'DAYS')
+            const allMonths = items.every((i) => lineUnit(i) === 'MONTHS')
+            const part = allDays ? `100% upfront: hire + ${delivery.term}` : allMonths ? `first month + ${delivery.term}` : `upfront + ${delivery.term}`
+            return one ? `Due now (${part})` : `Due now (${part}, all machines)`
+          })(),
+          formatKes(due),
+        ],
         outro: rows.length ? (business.payments.paybill ? [paymentInstructions(ref).mpesa!.limitNote] : []) : [noPaymentDetails],
         payment: rows,
         action: view,
@@ -291,12 +321,17 @@ export function clientMessage(event: ClientEvent, b: BookingWithItems, { receipt
     case 'LEASE_EXTENDED': {
       const [i] = items
       const next = nextPayment(b, new Date())
-      const added = months(addedMonths ?? 0)
+      const isDaily = addedDays !== undefined || lineUnit(i) === 'DAYS'
+      const added = isDaily ? days(addedDays ?? 0) : months(addedMonths ?? 0)
       return {
         subject: `${ref}: your lease now ends on ${day(i.endDate)}`,
         heading: 'Your lease is extended',
-        intro: [hello, `The ${unitLabel(i.fleetItem)} stays with you for ${addedMonths} more ${addedMonths === 1 ? 'month' : 'months'}, at the same monthly rate. There is no new delivery charge.`],
-        rows: [['New end date', day(i.endDate)], ['Monthly rate', formatKes(i.monthlyRateSnapshot)], ...(next ? [['Next payment', `${formatKes(next.amountKes)} by ${day(next.dueDate)}`] as Row] : [])],
+        intro: [hello, `The ${unitLabel(i.fleetItem)} stays with you for ${added} more, at the same ${isDaily ? 'daily' : 'monthly'} rate. There is no new delivery charge.`],
+        rows: [
+          ['New end date', day(i.endDate)],
+          [isDaily ? 'Daily rate' : 'Monthly rate', formatKes(isDaily ? (i.dailyRateSnapshot ?? 0) : i.monthlyRateSnapshot)],
+          ...(next ? [['Next payment', `${formatKes(next.amountKes)} by ${day(next.dueDate)}`] as Row] : []),
+        ],
         total: ['New total', formatKes(b.totalQuoteAmount ?? 0)],
         outro: [contactLine()],
         action: view,
@@ -457,14 +492,14 @@ export function staffMessage(event: StaffEvent, b: BookingWithItems, items: Item
     }
   }
   if (event === 'NEW_REQUEST') {
-    const what = items.length === 1 ? `${items[0].fleetItem.name}, ${months(items[0].durationMonths)}` : `${items.length} machines`
+    const what = items.length === 1 ? `${items[0].fleetItem.name}, ${termText(items[0])}` : `${items.length} machines`
     return {
       subject: `New request ${b.referenceCode}: ${what}`,
       heading: 'New quote request',
       intro: [`${b.referenceCode} is waiting for review.`],
-      rows: [...people, ...items.map((i): Row => [unitLabel(i.fleetItem), `${months(i.durationMonths)} from ${day(i.startDate)}`])],
+      rows: [...people, ...items.map((i): Row => [unitLabel(i.fleetItem), `${termText(i)} from ${day(i.startDate)}`])],
       action: { label: 'Open in the dashboard', url },
-      sms: fit((m) => `New request ${b.referenceCode}: ${m}${items.length === 1 ? `, ${months(items[0].durationMonths)}` : ''}. ${cut(b.companyName, 24)}, ${cut(b.siteLocation, 24)}.`, brief(items)),
+      sms: fit((m) => `New request ${b.referenceCode}: ${m}${items.length === 1 ? `, ${termText(items[0])}` : ''}. ${cut(b.companyName, 24)}, ${cut(b.siteLocation, 24)}.`, brief(items)),
     }
   }
   if (event === 'HOLD_EXPIRED') {

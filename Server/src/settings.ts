@@ -47,6 +47,7 @@ const rulesSchema = z.object({
   deliveryBasis: z.enum(['ONE_WAY', 'ROUND_TRIP'], { error: "Use 'ONE_WAY' or 'ROUND_TRIP'." }),
   breakdownCreditDivisor: whole(1, 31),
   minHireMonths: whole(1, 60), maxHireMonths: whole(1, 60),
+  minHireDays: whole(1, 30), maxHireDays: whole(1, 30),
   maxMachinesPerRequest: whole(1, 50),
   startWithinMonths: whole(1, 36),
   holdHours: whole(1, 720),
@@ -55,7 +56,9 @@ const rulesSchema = z.object({
   lowBedTypes: z.array(type),
   usualMonthlyRates: z.record(type, z.tuple([z.number().positive(), z.number().positive()])),
   mpesaLimitsKes: z.object({ perPayment: whole(1, 100_000_000), perDay: whole(1, 100_000_000) }).strict(),
-}).strict().refine((r) => r.maxHireMonths >= r.minHireMonths, { path: ['maxHireMonths'], message: 'This must not be shorter than minHireMonths.' })
+}).strict()
+  .refine((r) => r.maxHireMonths >= r.minHireMonths, { path: ['maxHireMonths'], message: 'This must not be shorter than minHireMonths.' })
+  .refine((r) => r.maxHireDays >= r.minHireDays, { path: ['maxHireDays'], message: 'This must not be shorter than minHireDays.' })
 
 const text = z.string().trim().min(1, 'This needs some text.')
 /** One sentence, or one for each kind of delivery. */
@@ -227,7 +230,7 @@ export function publicSite() {
       demoNote: demo ? DEMO_NOTE : null,
       exampleReference: `${referencePrefix}-2026-0418`,
     },
-    rules: { minHireMonths: rules.minHireMonths, maxHireMonths: rules.maxHireMonths },
+    rules: { minHireMonths: rules.minHireMonths, maxHireMonths: rules.maxHireMonths, minHireDays: rules.minHireDays, maxHireDays: rules.maxHireDays },
     /** For machines not quoted yet. A booking brings its own words. */
     delivery: { term, note: note || null },
     copy: pages,

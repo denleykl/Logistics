@@ -29,6 +29,7 @@ test('a wrong value is named, with what to do about it', () => {
     [{ payments: { ...BUSINESS.payments, paybill: '12' } }, {}, /payments\.paybill: A Paybill number has/],
     [{}, { vatRate: 16 }, /content\/rules\.ts, vatRate: Write 16% as 0\.16/],
     [{}, { minHireMonths: 3, maxHireMonths: 2 }, /maxHireMonths: This must not be shorter/],
+    [{}, { minHireDays: 5, maxHireDays: 3 }, /maxHireDays: This must not be shorter/],
     [{}, { deliveryBasis: 'BOTH' }, /deliveryBasis: Use 'ONE_WAY' or 'ROUND_TRIP'/],
     [{}, { lowBedTypes: ['TRUCK'] }, /lowBedTypes\.0/],
   ] as const) assert.match(read(business, rules).problems.join('\n'), message)
@@ -58,7 +59,7 @@ test('an old .env line that says something else stops the server, and one that a
 test('the website gets contacts without payment details, and a demonstration never calls anyone', async () => {
   const { business } = settings
   const real = settings.publicSite()
-  assert.deepEqual([real.business.phoneLink, real.business.demoNote, real.rules], ['tel:+254722111222', null, { minHireMonths: 1, maxHireMonths: 36 }])
+  assert.deepEqual([real.business.phoneLink, real.business.demoNote, real.rules], ['tel:+254722111222', null, { minHireMonths: 1, maxHireMonths: 36, minHireDays: 1, maxHireDays: 29 }])
   assert.match(real.business.whatsappLink!, /^https:\/\/wa\.me\/254722111222\?/)
   assert.ok(!/222222|1234567890|Test Bank/.test(JSON.stringify(real)))
   Object.assign(business, DEMO)

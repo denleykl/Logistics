@@ -84,7 +84,7 @@ function describe(entry: AuditEntry): { text: string; failed?: boolean } {
   const numbers = [
     entry.action.startsWith('QUOTE_') && m.revision && `version ${m.revision}${m.via === 'PHONE' ? ', by phone' : m.via === 'LPO' ? ', with an LPO' : m.via === 'ONLINE' ? ', online' : ''}`,
     entry.action === 'QUOTE_ACCEPTED' && m.note,
-    entry.action === 'LEASE_EXTENDED' && `${months(Number(m.months))}, now ends ${date(String(m.endDate))}, total ${kes(Number(m.total))}`,
+    entry.action === 'LEASE_EXTENDED' && `${m.days ? days(Number(m.days)) : months(Number(m.months))}, now ends ${date(String(m.endDate))}, total ${kes(Number(m.total))}`,
     entry.action === 'HOLDOVER_CHARGED' && `${days(Number(m.holdoverDays))} overdue, ${kes(Number(m.holdoverFeeKes))}, total ${kes(Number(m.total))}`,
     entry.action === 'HOLDOVER_WAIVED' && `${days(Number(m.holdoverDays))} overdue`,
     entry.action === 'BREAKDOWN_REPORTED' && m.notes,

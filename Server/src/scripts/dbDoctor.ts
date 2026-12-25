@@ -11,10 +11,11 @@ import { poolConfig } from '../lib/prisma-config'
  * prints the exact commands that bring the two back in line.
  */
 const MIGRATIONS = readdirSync(join(__dirname, '../../prisma/migrations')).filter((name) => /^\d{14}_/.test(name)).sort()
-const [INIT, LEASING, DRY_LEASE, INQUIRIES, ITEMS, FIELD_WORK, AGREEMENTS, DELIVERY_LABEL, REVISIONS, THREADS, PHASE1, PHASE2A, PHASE2B] = MIGRATIONS
+const [INIT, LEASING, DRY_LEASE, INQUIRIES, ITEMS, FIELD_WORK, AGREEMENTS, DELIVERY_LABEL, REVISIONS, THREADS, PHASE1, PHASE2A, PHASE2B, PHASE3] = MIGRATIONS
 
 /** Columns that exist only after each migration. */
 const FINGERPRINTS: [migration: string, columns: string[]][] = [
+  [PHASE3, ['FleetItem.dailyRateKes', 'BookingItem.leaseUnit', 'BookingItem.duration', 'BookingItem.dailyRateSnapshot']],
   [PHASE2B, ['BookingItem.holdoverDays', 'BookingItem.holdoverFeeKes', 'BookingItem.holdoverWaiveReason']],
   [PHASE2A, ['Refund.mpesaOrBankRef', 'Refund.refundedAt', 'Refund.etimsCreditNoteRef', 'Payment.paidAt', 'Booking.etimsInvoiceRef', 'BreakdownLog.etimsCreditNoteRef']],
   [PHASE1, ['Booking.holdExpiryAlertSentAt', 'FleetItem.insuranceExpiryAlertSentAt', 'FleetItem.ntsaExpiryAlertSentAt', 'FleetOutage.source', 'FleetOutage.endedAt']],
@@ -162,6 +163,40 @@ async function main() {
         issues.push({
           label: 'Missing CHECK constraint BookingItem_holdoverFeeKes_nonnegative on BookingItem.',
           repair: ['ALTER TABLE "BookingItem" ADD CONSTRAINT "BookingItem_holdoverFeeKes_nonnegative" CHECK ("holdoverFeeKes" >= 0);'],
+        })
+      }
+    }
+    if (reached.includes(PHASE3)) {
+      const leaseUnitType = await db.query(`select 1 from pg_type t join pg_namespace n on n.oid = t.typnamespace where n.nspname = 'public' and t.typname = 'LeaseUnit'`)
+      if (!leaseUnitType.rowCount) {
+        issues.push({
+          label: 'Missing enum type LeaseUnit.',
+          repair: [`CREATE TYPE "LeaseUnit" AS ENUM ('MONTHS', 'DAYS');`],
+        })
+      }
+      const fleetCheck = await db.query(
+        `select 1 from pg_constraint where conrelid = 'public."FleetItem"'::regclass and conname = 'FleetItem_dailyRateKes_positive'`,
+      )
+      if (!fleetCheck.rowCount) {
+        issues.push({
+          label: 'Missing CHECK constraint FleetItem_dailyRateKes_positive on FleetItem.',
+          repair: ['ALTER TABLE "FleetItem" ADD CONSTRAINT "FleetItem_dailyRateKes_positive" CHECK ("dailyRateKes" IS NULL OR "dailyRateKes" >= 1);'],
+        })
+      }
+      const itemChecks = await db.query<{ conname: string }>(
+        `select conname from pg_constraint where conrelid = 'public."BookingItem"'::regclass and conname in ('BookingItem_duration_positive', 'BookingItem_dailyRateSnapshot_positive')`,
+      )
+      const found = new Set(itemChecks.rows.map((r) => r.conname))
+      if (!found.has('BookingItem_duration_positive')) {
+        issues.push({
+          label: 'Missing CHECK constraint BookingItem_duration_positive on BookingItem.',
+          repair: ['ALTER TABLE "BookingItem" ADD CONSTRAINT "BookingItem_duration_positive" CHECK ("duration" >= 1);'],
+        })
+      }
+      if (!found.has('BookingItem_dailyRateSnapshot_positive')) {
+        issues.push({
+          label: 'Missing CHECK constraint BookingItem_dailyRateSnapshot_positive on BookingItem.',
+          repair: ['ALTER TABLE "BookingItem" ADD CONSTRAINT "BookingItem_dailyRateSnapshot_positive" CHECK ("dailyRateSnapshot" IS NULL OR "dailyRateSnapshot" >= 1);'],
         })
       }
     }

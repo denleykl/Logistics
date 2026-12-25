@@ -39,6 +39,7 @@ export default function FleetForm({ item, onClose, onDone }: { item: FleetListIt
     category: item?.category ?? 'EARTHMOVING',
     registrationOrAssetCode: item?.registrationOrAssetCode ?? '',
     monthlyRateKes: item ? String(item.monthlyRateKes) : '',
+    dailyRateKes: item?.dailyRateKes != null ? String(item.dailyRateKes) : '',
     estimatedMobilizationKes: item ? String(item.estimatedMobilizationKes) : '',
     meterUnit: item?.meterUnit ?? 'HOURS',
     currentMeterReading: item?.currentMeterReading == null ? '' : String(item.currentMeterReading),
@@ -55,6 +56,7 @@ export default function FleetForm({ item, onClose, onDone }: { item: FleetListIt
       ...form,
       specs: parsed.specs,
       monthlyRateKes: parseNumber(form.monthlyRateKes),
+      dailyRateKes: form.dailyRateKes.trim() ? parseNumber(form.dailyRateKes) : null,
       estimatedMobilizationKes: form.estimatedMobilizationKes ? parseNumber(form.estimatedMobilizationKes) : 0,
       currentMeterReading: form.currentMeterReading ? parseNumber(form.currentMeterReading) : null,
     }
@@ -86,7 +88,8 @@ export default function FleetForm({ item, onClose, onDone }: { item: FleetListIt
 
         <Group title="Pricing">
           <Field label="Monthly rate (KES)" hint={unusual ? undefined : rateHint} error={fieldErrors.monthlyRateKes}><input inputMode="numeric" className="tabular" {...set('monthlyRateKes')} /></Field>
-          <Field label={`${capitalise(delivery.term)} from (KES)`} hint="Lowest usual mobilization fee" error={fieldErrors.estimatedMobilizationKes}><input inputMode="numeric" className="tabular" {...set('estimatedMobilizationKes')} /></Field>
+          <Field label="Daily rate (KES)" hint="Optional. Leave blank for monthly-only units." error={fieldErrors.dailyRateKes}><input inputMode="numeric" className="tabular" placeholder="Monthly only" {...set('dailyRateKes')} /></Field>
+          <Field label={`${capitalise(delivery.term)} from (KES)`} hint="Lowest usual mobilization fee" error={fieldErrors.estimatedMobilizationKes} className="sm:col-span-2"><input inputMode="numeric" className="tabular" {...set('estimatedMobilizationKes')} /></Field>
           {unusual && <Notice tone="warning" className="sm:col-span-2">{rateHint}. Check the type and the rate before you save.</Notice>}
         </Group>
 

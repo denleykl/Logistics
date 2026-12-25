@@ -7,13 +7,37 @@ export const percent = (rate: number) => `${Number((rate * 100).toFixed(2))}%`
 export const withVat = (amount: number, rate: number | null) => amount + Math.round(amount * (rate ?? 0))
 const sum = <T>(list: T[], of: (entry: T) => number) => list.reduce((total, entry) => total + of(entry), 0)
 
+export type LeaseUnit = 'MONTHS' | 'DAYS'
+
 export interface Line {
+  leaseUnit?: LeaseUnit
+  duration?: number
   monthlyRateSnapshot: number
+  dailyRateSnapshot?: number | null
   durationMonths: number
   mobilizationFee: number | null
   holdoverFeeKes?: number
   breakdowns?: { creditKes: number; transportKes: number }[]
 }
+
+export const lineUnit = (l: Pick<Line, 'leaseUnit'>): LeaseUnit => l.leaseUnit ?? 'MONTHS'
+export const lineDuration = (l: Pick<Line, 'duration' | 'durationMonths'>): number => l.duration ?? l.durationMonths
+
+/** Hire subtotal for one line (before mobilization and VAT), applying the monthly cap on daily hires. */
+export function lineHire(l: Pick<Line, 'leaseUnit' | 'duration' | 'durationMonths' | 'monthlyRateSnapshot' | 'dailyRateSnapshot'>) {
+  const duration = lineDuration(l)
+  if (lineUnit(l) === 'DAYS') {
+    const rawHire = (l.dailyRateSnapshot ?? 0) * duration
+    const monthlyCapApplied = rawHire > l.monthlyRateSnapshot
+    return { rawHire, hireSubtotal: Math.min(rawHire, l.monthlyRateSnapshot), monthlyCapApplied }
+  }
+  const rawHire = l.monthlyRateSnapshot * duration
+  return { rawHire, hireSubtotal: rawHire, monthlyCapApplied: false }
+}
+
+/** Upfront net subtotal (before VAT) for one line: month 1 + mobilization for MONTHS, 100% of hire + mobilization for DAYS. */
+export const lineUpfrontNet = (l: Line) =>
+  (lineUnit(l) === 'DAYS' ? lineHire(l).hireSubtotal : l.monthlyRateSnapshot) + (l.mobilizationFee ?? 0)
 
 /** The machines that count: everything except those staff took off a booking that carried on. */
 export const liveItems = <T extends { removedAt: Date | null }>(booking: { items: T[] }) => booking.items.filter((i) => i.removedAt === null)
@@ -30,17 +54,19 @@ export const adjustments = (lines: Line[]) => {
 
 /** Adds up every machine and any breakdown/holdover adjustments, then applies VAT once to the lot. */
 export function calculateQuote(lines: Line[], vatRate: number | null) {
-  const rental = sum(lines, (l) => l.monthlyRateSnapshot * l.durationMonths)
+  const hires = lines.map(lineHire)
+  const rental = sum(hires, (h) => h.hireSubtotal)
+  const monthlyCapApplied = hires.some((h) => h.monthlyCapApplied)
   const mobilization = sum(lines, (l) => l.mobilizationFee ?? 0)
   const { credits, replacementTransport, holdoverFees } = adjustments(lines)
   const net = rental + mobilization + replacementTransport + holdoverFees - credits
   const total = withVat(net, vatRate)
-  return { rental, mobilization, vatAmount: vatRate === null ? null : total - net, total }
+  return { rental, mobilization, vatAmount: vatRate === null ? null : total - net, total, monthlyCapApplied }
 }
 
-/** Month 1 + mobilization for every machine (+ VAT on both, if the quote has VAT). Must be received before dispatch. */
+/** Required payment before dispatch: month 1 + mobilization for MONTHS items, 100% hire + mobilization for DAYS items (+ VAT). */
 export function upfrontDue(booking: { vatRate: number | null; items: (Line & { removedAt: Date | null })[] }) {
-  return withVat(sum(liveItems(booking), (l) => l.monthlyRateSnapshot + (l.mobilizationFee ?? 0)), booking.vatRate)
+  return withVat(sum(liveItems(booking), lineUpfrontNet), booking.vatRate)
 }
 
 /** Rent for days a machine could not work. `divisor` is the booking's own (booking.breakdownCreditDivisor). */

@@ -4,8 +4,8 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } fr
 import { DialogFooter } from '@/components/ui/Dialog'
 import Field from '@/components/ui/Field'
 import Notice from '@/components/ui/Notice'
-import { BREAKDOWNS, capitalise, CLIENT_TYPES, date, dateTime, days, daysBetween, isoDay, kes, meter, months, percent } from '@/lib/format'
-import { previewQuote } from '@/lib/pricing'
+import { BREAKDOWNS, capitalise, CLIENT_TYPES, date, dateTime, days, daysBetween, hireLength, isoDay, kes, meter, months, percent } from '@/lib/format'
+import { previewLineHire, previewQuote } from '@/lib/pricing'
 import { staffSend } from '@/lib/request'
 import type { BookingDetail, BookingItem, BreakdownCategory, ClientType, Condition, MeterUnit, StaffRevision, ApprovalResult } from '@/lib/types'
 import MachineRow from './MachineRow'
@@ -95,7 +95,13 @@ export function QuoteForm({ booking: b, now, onOpen, onDone, secondary }: Primar
     const key = `${item.id}:${item.fleetItem.id}`
     const { transport = commas(item.mobilizationFee ?? item.fleetItem.estimatedMobilizationKes), rate, startDate, months: length } = typed[key] ?? {}
     const type = (change: Typed) => setTyped((t) => ({ ...t, [key]: { ...t[key], ...change } }))
-    return { item, transport, rate, type, startDate, length, durationMonths: length ?? item.durationMonths, mobilizationFee: parseNumber(transport), monthlyRate: rate === undefined ? item.monthlyRateSnapshot : parseNumber(rate) }
+    const isDays = item.leaseUnit === 'DAYS'
+    const baseDaily = item.dailyRateSnapshot ?? item.fleetItem.dailyRateKes ?? 0
+    const duration = length ?? (item.duration ?? item.durationMonths)
+    const monthlyRate = isDays ? item.monthlyRateSnapshot : (rate === undefined ? item.monthlyRateSnapshot : parseNumber(rate))
+    const dailyRate = isDays ? (rate === undefined ? baseDaily : parseNumber(rate)) : null
+    const hire = previewLineHire({ leaseUnit: item.leaseUnit, monthlyRate, dailyRate, duration })
+    return { item, isDays, baseDaily, transport, rate, type, startDate, length, duration, mobilizationFee: parseNumber(transport), monthlyRate, dailyRate, hire }
   })
   // A quote keeps the rules it was sent under. Sending it again takes today's, so say what that changes.
   const { currentRules: rules } = b
@@ -104,7 +110,18 @@ export function QuoteForm({ booking: b, now, onOpen, onDone, secondary }: Primar
     b.deliveryBasis !== rules.deliveryBasis && `The delivery price is described as ${rules.deliveryTerm}.`,
     b.breakdownCreditDivisor !== rules.breakdownCreditDivisor && `A lost day is credited at 1/${rules.breakdownCreditDivisor} of the monthly rate instead of 1/${b.breakdownCreditDivisor}.`,
   ].filter(Boolean)
-  const sums = previewQuote(lines.map((l) => ({ monthlyRate: l.monthlyRate || 0, months: l.durationMonths, mobilizationFee: l.mobilizationFee || 0 })), applyVat ? rules.vatRate : null)
+  const sums = previewQuote(
+    lines.map((l) => ({
+      leaseUnit: l.item.leaseUnit,
+      monthlyRate: l.monthlyRate || 0,
+      dailyRate: l.dailyRate || 0,
+      duration: l.duration,
+      mobilizationFee: l.mobilizationFee || 0,
+    })),
+    applyVat ? rules.vatRate : null,
+  )
+  const allDays = lines.every((l) => l.isDays)
+  const allMonths = lines.every((l) => !l.isDays)
 
   return (
     <ActionForm
@@ -115,7 +132,15 @@ export function QuoteForm({ booking: b, now, onOpen, onDone, secondary }: Primar
       summary={kes(sums.total)}
       secondary={secondary}
       onSubmit={async () => {
-        await staffSend(`bookings/${b.id}/quote`, 'POST', { items: lines.map((l) => ({ id: l.item.id, monthlyRate: l.monthlyRate, mobilizationFee: l.mobilizationFee, startDate: l.startDate, durationMonths: l.length })), applyVat, note })
+        await staffSend(`bookings/${b.id}/quote`, 'POST', {
+          items: lines.map((l) =>
+            l.isDays
+              ? { id: l.item.id, dailyRate: l.dailyRate, mobilizationFee: l.mobilizationFee, startDate: l.startDate, duration: l.length }
+              : { id: l.item.id, monthlyRate: l.monthlyRate, mobilizationFee: l.mobilizationFee, startDate: l.startDate, durationMonths: l.length },
+          ),
+          applyVat,
+          note,
+        })
         await onDone()
       }}
     >
@@ -123,8 +148,8 @@ export function QuoteForm({ booking: b, now, onOpen, onDone, secondary }: Primar
       {changes.length > 0 && <Notice tone="warning">The rules have changed since this quote went out. If you send it again: {changes.join(' ')}</Notice>}
       <p aria-hidden="true" className="!mb-0 hidden justify-end gap-4 text-sm font-semibold sm:flex"><span className="w-36">Mobilization (KES)</span><span className="w-14" /></p>
       <ul>
-        {lines.map(({ item, transport, rate, type, startDate, length }, i) => {
-          const rateError = fieldErrors[`items.${i}.monthlyRate`]
+        {lines.map(({ item, isDays, baseDaily, transport, rate, type, startDate, length, duration, hire }, i) => {
+          const rateError = fieldErrors[`items.${i}.${isDays ? 'dailyRate' : 'monthlyRate'}`]
           const feeError = fieldErrors[`items.${i}.mobilizationFee`]
           const unit = `${item.fleetItem.name}, ${item.fleetItem.registrationOrAssetCode}`
           return (
@@ -136,21 +161,42 @@ export function QuoteForm({ booking: b, now, onOpen, onDone, secondary }: Primar
               onOpen={onOpen}
               onDone={onDone}
               rate={<>{rate === undefined ? (
-                <p>{kes(item.monthlyRateSnapshot)}/month <button type="button" onClick={() => type({ rate: commas(item.monthlyRateSnapshot) })} className="link ml-1 font-semibold">Edit rate<span className="sr-only"> for {unit}</span></button></p>
+                <p>
+                  {isDays ? `${kes(baseDaily)}/day` : `${kes(item.monthlyRateSnapshot)}/month`}{' '}
+                  <button type="button" onClick={() => type({ rate: commas(isDays ? baseDaily : item.monthlyRateSnapshot) })} className="link ml-1 font-semibold">Edit rate<span className="sr-only"> for {unit}</span></button>
+                </p>
               ) : (
                 <p className="mt-1 flex items-center gap-2">
                   {/* Focus moves here because the person has just asked for it. */}
-                  <input {...amountProps} autoFocus aria-label={`Monthly rate (KES) for ${unit}`} aria-invalid={Boolean(rateError)} value={rate} onChange={(e) => type({ rate: e.target.value })} className="field tabular field-sm w-32" /> /month
+                  <input {...amountProps} autoFocus aria-label={`${isDays ? 'Daily' : 'Monthly'} rate (KES) for ${unit}`} aria-invalid={Boolean(rateError)} value={rate} onChange={(e) => type({ rate: e.target.value })} className="field tabular field-sm w-32" /> {isDays ? '/day' : '/month'}
                   {rateError && <span className="font-medium text-red">{rateError}</span>}
                 </p>
               )}
+              {isDays && hire.monthlyCapApplied && (
+                <p className="basis-full text-sm font-semibold text-emerald">
+                  Monthly cap applies: capped at {kes(item.monthlyRateSnapshot)} (raw {days(duration)}: {kes(hire.rawHire)}).
+                </p>
+              )}
               {startDate === undefined ? (
-                <p><button type="button" onClick={() => type({ startDate: item.startDate && isoDay(item.startDate) >= today ? isoDay(item.startDate) : '', months: item.durationMonths })} className="link font-semibold">Edit dates<span className="sr-only"> for {unit}</span></button></p>
+                <p><button type="button" onClick={() => type({ startDate: item.startDate && isoDay(item.startDate) >= today ? isoDay(item.startDate) : '', months: duration })} className="link font-semibold">Edit dates<span className="sr-only"> for {unit}</span></button></p>
               ) : (
                 <p className="mt-1 flex basis-full flex-wrap items-center gap-2">
                   from <input type="date" min={today} aria-label={`Start date for ${unit}`} aria-invalid={Boolean(fieldErrors[`items.${i}.startDate`])} value={startDate} onChange={(e) => type({ startDate: e.target.value })} className="field field-sm w-36 px-2" />
-                  for <select aria-label={`Length of hire for ${unit}`} value={length} onChange={(e) => type({ months: Number(e.target.value) })} className="field field-sm w-28 px-2">{Array.from({ length: Math.max(rules.maxHireMonths, item.durationMonths) - rules.minHireMonths + 1 }, (_, n) => rules.minHireMonths + n).map((n) => <option key={n} value={n}>{months(n)}</option>)}</select>
-                  {[`items.${i}.startDate`, `items.${i}.durationMonths`].map((key) => fieldErrors[key] && <span key={key} className="font-medium text-red">{fieldErrors[key]}</span>)}
+                  for{' '}
+                  {isDays ? (
+                    <select aria-label={`Length of hire for ${unit}`} value={length} onChange={(e) => type({ months: Number(e.target.value) })} className="field field-sm w-28 px-2">
+                      {Array.from({ length: Math.max(rules.maxHireDays, duration) - rules.minHireDays + 1 }, (_, n) => rules.minHireDays + n).map((n) => (
+                        <option key={n} value={n}>{days(n)}</option>
+                      ))}
+                    </select>
+                  ) : (
+                    <select aria-label={`Length of hire for ${unit}`} value={length} onChange={(e) => type({ months: Number(e.target.value) })} className="field field-sm w-28 px-2">
+                      {Array.from({ length: Math.max(rules.maxHireMonths, duration) - rules.minHireMonths + 1 }, (_, n) => rules.minHireMonths + n).map((n) => (
+                        <option key={n} value={n}>{months(n)}</option>
+                      ))}
+                    </select>
+                  )}
+                  {[`items.${i}.startDate`, `items.${i}.durationMonths`, `items.${i}.duration`].map((key) => fieldErrors[key] && <span key={key} className="font-medium text-red">{fieldErrors[key]}</span>)}
                 </p>
               )}</>}
               control={
@@ -172,7 +218,15 @@ export function QuoteForm({ booking: b, now, onOpen, onDone, secondary }: Primar
           ))}
         </dl>
       </div>
-      <p className="tabular text-sm text-muted">The client pays {kes(sums.upfront)} before delivery: the first month{b.items.length > 1 ? ` and ${rules.deliveryTerm} for every machine` : ` plus ${rules.deliveryTerm}`}.{rules.deliveryBasis === 'ONE_WAY' && ' Quote return collection separately.'}</p>
+      <p className="tabular text-sm text-muted">
+        The client pays {kes(sums.upfront)} before delivery:{' '}
+        {allDays
+          ? `100% upfront (full hire${b.items.length > 1 ? ` and ${rules.deliveryTerm} for every machine` : ` plus ${rules.deliveryTerm}`})`
+          : allMonths
+            ? `the first month${b.items.length > 1 ? ` and ${rules.deliveryTerm} for every machine` : ` plus ${rules.deliveryTerm}`}`
+            : `upfront hire and ${rules.deliveryTerm} for every machine`}
+        .{rules.deliveryBasis === 'ONE_WAY' && ' Quote return collection separately.'}
+      </p>
       {revising
         ? <Field label="Why it changed" hint="The client reads this above the new price. What changed is listed for them by itself." error={fieldErrors.note}><textarea rows={2} maxLength={600} value={note} onChange={(e) => setNote(e.target.value)} /></Field>
         : <OptionalNote label="Note to the client" add="Add a note to the client" value={note} onChange={setNote} error={fieldErrors.note} />}
@@ -247,7 +301,8 @@ function ApproveForm({ booking: b, now, onOpen, onDone, onRevise, onApproved, se
   const paperWarnings = b.items.flatMap((i) => {
     const start = i.startDate && new Date(i.startDate).getTime() > now ? new Date(i.startDate) : new Date(now)
     const end = new Date(start)
-    end.setMonth(end.getMonth() + i.durationMonths)
+    if (i.leaseUnit === 'DAYS') end.setDate(end.getDate() + Math.max(0, (i.duration ?? 1) - 1))
+    else end.setMonth(end.getMonth() + (i.duration ?? i.durationMonths))
     return ([['Insurance', i.fleetItem.insuranceExpiry], ['NTSA inspection', i.fleetItem.inspectionExpiry]] as const).flatMap(([label, expiry]) => {
       if (!expiry) return []
       const expiryDay = isoDay(expiry)
@@ -445,7 +500,7 @@ export function HandoverForm({ booking: b, item, onDone, secondary }: MachineFor
     }}>
       <ConditionFields item={item} meterName="startMeterReading" meterHint={unit.currentMeterReading === null ? undefined : `Last ${meter(unit.currentMeterReading, unit.meterUnit)}`} value={values} onChange={(name, value) => setValues((v) => ({ ...v, [name]: value }))} errors={fieldErrors} />
       <OptionalNote label="Condition note" add="Add condition note" value={notes} onChange={setNotes} error={fieldErrors.notes} />
-      <label className="flex items-start gap-3 font-medium"><input type="checkbox" checked={checklistSigned} onChange={(e) => setChecklistSigned(e.target.checked)} className="mt-0.5 size-5 shrink-0 accent-ink" /><span>The client signed the handover checklist on site <span className="block text-sm font-normal text-muted">This machine’s lease starts now and runs for {months(item.durationMonths)}.</span></span></label>
+      <label className="flex items-start gap-3 font-medium"><input type="checkbox" checked={checklistSigned} onChange={(e) => setChecklistSigned(e.target.checked)} className="mt-0.5 size-5 shrink-0 accent-ink" /><span>The client signed the handover checklist on site <span className="block text-sm font-normal text-muted">This machine’s lease starts now and runs for {hireLength(item)}.</span></span></label>
     </ActionForm>
   )
 }
@@ -459,7 +514,9 @@ export function ReturnForm({ booking: b, item, onDone, secondary }: MachineFormP
   const [blacklistReason, setBlacklistReason] = useState('')
   const lateDays = item.overdueDays ?? (item.endDate ? Math.max(0, daysBetween(item.endDate, new Date())) : 0)
   const divisor = b.breakdownCreditDivisor ?? b.currentRules.breakdownCreditDivisor
-  const suggestedFee = item.suggestedHoldoverFeeKes ?? (lateDays > 0 ? Math.round((item.monthlyRateSnapshot / divisor) * lateDays) : 0)
+  const suggestedFee = item.suggestedHoldoverFeeKes ?? (lateDays > 0
+    ? (item.leaseUnit === 'DAYS' && item.dailyRateSnapshot ? item.dailyRateSnapshot * lateDays : Math.round((item.monthlyRateSnapshot / divisor) * lateDays))
+    : 0)
   const [holdoverAction, setHoldoverAction] = useState<'CHARGE' | 'WAIVE'>('CHARGE')
   const [holdoverFee, setHoldoverFee] = useState(suggestedFee > 0 ? commas(suggestedFee) : '')
   const [holdoverWaiveReason, setHoldoverWaiveReason] = useState('')
@@ -537,19 +594,49 @@ export function ReturnForm({ booking: b, item, onDone, secondary }: MachineFormP
   )
 }
 
-/** Adds whole months at the same rate. The server moves the end date, so the exact day is shown once it is saved. */
+/** Adds whole months (for monthly leases) or whole days (for short-term leases) at the same rate. */
 export function ExtendForm({ booking: b, item, onDone, secondary }: MachineFormProps) {
   const action = useAction()
   const [count, setCount] = useState(1)
-  const cost = previewQuote([{ monthlyRate: item.monthlyRateSnapshot, months: count, mobilizationFee: 0 }], b.vatRate).total
+  const isDays = item.leaseUnit === 'DAYS'
+  const currentDuration = item.duration ?? item.durationMonths
+  const maxAdd = isDays ? Math.max(0, b.currentRules.maxHireDays - currentDuration) : b.currentRules.maxHireMonths
+  const beforeHire = previewLineHire({ leaseUnit: item.leaseUnit, monthlyRate: item.monthlyRateSnapshot, dailyRate: item.dailyRateSnapshot, duration: currentDuration })
+  const afterHire = previewLineHire({ leaseUnit: item.leaseUnit, monthlyRate: item.monthlyRateSnapshot, dailyRate: item.dailyRateSnapshot, duration: currentDuration + count })
+  const deltaNet = isDays ? Math.max(0, afterHire.hireSubtotal - beforeHire.hireSubtotal) : item.monthlyRateSnapshot * count
+  const cost = deltaNet + Math.round(deltaNet * (b.vatRate ?? 0))
+
+  if (isDays && maxAdd === 0) {
+    return (
+      <div className="space-y-3">
+        <h3 className="title text-lg">Extend the {item.fleetItem.name}</h3>
+        <Notice tone="warning">This short-term hire has already reached the maximum of {days(b.currentRules.maxHireDays)}.</Notice>
+        {secondary}
+      </div>
+    )
+  }
+
   return (
     <ActionForm title={`Extend the ${item.fleetItem.name}`} submit="Extend lease" busyLabel="Extending…" action={action} summary={`+ ${kes(cost)}`} secondary={secondary} onSubmit={async () => {
-      await staffSend(`bookings/${b.id}/items/${item.id}/extend`, 'POST', { months: count, endDate: item.endDate })
+      await staffSend(
+        `bookings/${b.id}/items/${item.id}/extend`,
+        'POST',
+        isDays ? { days: count, endDate: item.endDate } : { months: count, endDate: item.endDate },
+      )
       await onDone()
     }}>
       <div className="flex flex-wrap items-end gap-x-5 gap-y-3">
-        <Field label="Add" error={action.fieldErrors.months} className="w-36"><select value={count} onChange={(e) => setCount(Number(e.target.value))}>{Array.from({ length: b.currentRules.maxHireMonths }, (_, n) => <option key={n} value={n + 1}>{months(n + 1)}</option>)}</select></Field>
-        <p className="tabular flex-[1_1_16rem] pb-1 text-[0.9375rem]">From {date(item.endDate)}, at {kes(item.monthlyRateSnapshot)} a month{b.vatEnabled && ' plus VAT'}. The new total is <strong>{kes((b.totalQuoteAmount ?? 0) + cost)}</strong>, and the client is told.</p>
+        <Field label="Add" error={isDays ? action.fieldErrors.days : action.fieldErrors.months} className="w-36">
+          <select value={count} onChange={(e) => setCount(Number(e.target.value))}>
+            {Array.from({ length: maxAdd }, (_, n) => (
+              <option key={n} value={n + 1}>{isDays ? days(n + 1) : months(n + 1)}</option>
+            ))}
+          </select>
+        </Field>
+        <p className="tabular flex-[1_1_16rem] pb-1 text-[0.9375rem]">
+          From {date(item.endDate)}, at {isDays ? `${kes(item.dailyRateSnapshot ?? 0)} a day` : `${kes(item.monthlyRateSnapshot)} a month`}{b.vatEnabled && ' plus VAT'}
+          {isDays && afterHire.monthlyCapApplied && ' (monthly cap applies)'}. The new total is <strong>{kes((b.totalQuoteAmount ?? 0) + cost)}</strong>, and the client is told.
+        </p>
       </div>
     </ActionForm>
   )
@@ -607,7 +694,9 @@ export function ResolveForm({ booking: b, item, onDone, secondary }: MachineForm
   const set = (name: string, value: string) => setValues((v) => ({ ...v, [name]: value }))
 
   const lost = Math.max(1, resolvedOn ? daysBetween(open.reportedAt, resolvedOn) : 1)
-  const credit = Math.round((item.monthlyRateSnapshot / b.breakdownCreditDivisor!) * lost)
+  const credit = item.leaseUnit === 'DAYS' && item.dailyRateSnapshot
+    ? Math.min(item.dailyRateSnapshot * lost, item.hireSubtotal ?? item.monthlyRateSnapshot)
+    : Math.round((item.monthlyRateSnapshot / b.breakdownCreditDivisor!) * lost)
   const choice = (on: boolean, pick: () => void, text: string) => <button type="button" aria-pressed={on} onClick={pick} className="btn btn-plain btn-sm aria-pressed:border-ink">{text}</button>
 
   return (

@@ -112,3 +112,26 @@ test('names typed with curly quotes, accents or emoji, or far too long, still go
   const messy = { ...unit, name: 'Café “Élan” — Bulldozer [D6] 🚜 with winch, ripper, air conditioning and a very long description indeed' }
   fitsOneSegment(everyText({ ...booking, companyName: 'Société “Générale” des Travaux — Nairobi', clientName: 'Zoë 😀 O’Brien-Wanjikũ of the Northern Corridor Consortium', items: [{ ...item, fleetItem: messy }] } as typeof booking))
 })
+
+test('daily short-term hire SMS templates all fit within 160 GSM-7 characters', () => {
+  const dailyItem = {
+    ...item,
+    leaseUnit: 'DAYS' as const,
+    duration: 29,
+    durationMonths: 0,
+    dailyRateSnapshot: 950_000,
+  }
+  const dailyBooking = { ...booking, items: [dailyItem] }
+  const texts: [string, string][] = [
+    ...(['PENDING_REVIEW', 'QUOTED', 'APPROVED', 'PAID', 'EXPIRY_REMINDER', 'COMPLETED'] as const).map(
+      (event): [string, string] => [`daily ${event}`, n.clientMessage(event, dailyBooking as never).sms!],
+    ),
+    ['daily ACTIVE', n.clientMessage('ACTIVE', dailyBooking as never, { items: [dailyItem] as never }).sms!],
+    ['daily LEASE_EXTENDED', n.clientMessage('LEASE_EXTENDED', dailyBooking as never, { items: [dailyItem] as never, days: 29 }).sms!],
+    ['daily staff NEW_REQUEST', n.staffMessage('NEW_REQUEST', dailyBooking as never, [dailyItem] as never).sms!],
+    ['daily staff LEASE_OVERDUE', n.staffMessage('LEASE_OVERDUE', dailyBooking as never, [dailyItem] as never).sms!],
+  ]
+  fitsOneSegment(texts)
+  assert.match(texts.find(([name]) => name === 'daily LEASE_EXTENDED')![1], /extended by 29 days/)
+  assert.match(texts.find(([name]) => name === 'daily staff NEW_REQUEST')![1], /29 days/)
+})

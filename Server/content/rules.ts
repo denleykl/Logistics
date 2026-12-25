@@ -26,6 +26,9 @@ export const rules = {
   minHireMonths: 1,
   /** The longest first hire, and the longest extension at one time. */
   maxHireMonths: 36,
+  /** Shortest and longest short-term daily hire, in inclusive Nairobi calendar days. */
+  minHireDays: 1,
+  maxHireDays: 29,
   maxMachinesPerRequest: 10,
   /** How far ahead a hire can start. */
   startWithinMonths: 12,

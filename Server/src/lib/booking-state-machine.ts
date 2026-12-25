@@ -5,10 +5,10 @@ import {
 import { copy, rules } from '../settings'
 import { netPaid, overdueDays, paidThrough, suggestedHoldoverFee } from './billing'
 import { approvalComplianceWarnings, assertComplianceCurrent } from './compliance'
-import { addDays, addMonths, DAY_MS, daysBetween, formatDate, nairobiDay } from './dates'
+import { addDays, addInclusiveDays, addMonths, DAY_MS, daysBetween, formatDate, nairobiDay } from './dates'
 import { deliveryLabel } from './delivery'
 import { badRequest, conflict, notFound } from './errors'
-import { calculateQuote, dailyCredit, formatKes, liveItems, upfrontDue, type Line } from './pricing'
+import { calculateQuote, dailyCredit, formatKes, lineHire, liveItems, upfrontDue, type Line } from './pricing'
 import { prisma } from './prisma'
 import { currentRevision, isAccepted, snapshotOf, whatChanged, type Snapshot } from './quote-revisions'
 
@@ -188,10 +188,19 @@ const totals = (booking: Booking, lines: Line[]) => {
  */
 function moveEnd(item: ItemWithUnit, by: { months?: number; days?: number }, now: Date) {
   const { months = 0, days = 0 } = by
+  if (item.leaseUnit === 'DAYS') {
+    const current = item.endDate ?? addInclusiveDays(item.activatedAt ?? now, item.duration)
+    const endDate = addDays(current, days)
+    const resend = {
+      ...(endDate.getTime() > now.getTime() + rules.reminderDays * DAY_MS ? { expiryReminderSentAt: null } : {}),
+      ...(endDate > now ? { overdueAlertSentAt: null } : {}),
+    }
+    return { endDate, ...resend }
+  }
   const from = (n: number, extra: number) => item.activatedAt && addDays(addMonths(item.activatedAt, n), extra + item.breakdowns.reduce((sum, b) => sum + b.daysAdded, 0))
   const current = item.endDate ?? now
-  const asPlanned = from(item.durationMonths, 0)?.getTime() === current.getTime()
-  const endDate = (asPlanned && from(item.durationMonths + months, days)) || addDays(addMonths(current, months), days)
+  const asPlanned = from(item.duration, 0)?.getTime() === current.getTime()
+  const endDate = (asPlanned && from(item.duration + months, days)) || addDays(addMonths(current, months), days)
   const resend = {
     ...(endDate.getTime() > now.getTime() + rules.reminderDays * DAY_MS ? { expiryReminderSentAt: null } : {}),
     ...(endDate > now ? { overdueAlertSentAt: null } : {}),
@@ -209,21 +218,60 @@ function moveEnd(item: ItemWithUnit, by: { months?: number; days?: number }, now
 export function sendQuote(
   bookingId: string,
   staffUserId: string,
-  input: { items: { id: string; mobilizationFee: number; monthlyRate?: number; startDate?: Date; durationMonths?: number }[]; applyVat: boolean; note?: string },
+  input: { items: { id: string; mobilizationFee: number; monthlyRate?: number; dailyRate?: number; startDate?: Date; durationMonths?: number; duration?: number }[]; applyVat: boolean; note?: string },
 ) {
   return prisma.$transaction(async (tx) => {
     const booking = await lockBooking(tx, bookingId)
     if (booking.status !== 'QUOTED') assertCan(booking, 'QUOTED')
     const items = liveItems(booking)
-    const priced = new Map(input.items.map((i) => [i.id, i]))
+    const priced = new Map(input.items.map((i, idx) => [i.id, { ...i, idx }]))
     if (priced.size !== items.length || items.some((i) => !priced.has(i.id))) {
       throw conflict('The machines on this booking have changed since you opened it. Reload and check the prices again.', 'MACHINES_CHANGED')
     }
     const lines = items.map((item) => {
       const price = priced.get(item.id)!
-      return { ...item, mobilizationFee: price.mobilizationFee, monthlyRateSnapshot: price.monthlyRate ?? item.monthlyRateSnapshot, startDate: price.startDate ?? item.startDate, durationMonths: price.durationMonths ?? item.durationMonths, deliveryLabel: deliveryLabel(rules.deliveryBasis, item.fleetItem.category) }
+      if (item.leaseUnit === 'DAYS') {
+        const dailyRateSnapshot = price.dailyRate ?? item.dailyRateSnapshot ?? item.fleetItem.dailyRateKes
+        if (dailyRateSnapshot === null || dailyRateSnapshot < 1) {
+          throw badRequest('Enter a daily rate for daily-hire machines.', 'DAILY_RATE_REQUIRED', { [`items.${price.idx}.dailyRate`]: 'Enter a daily rate.' })
+        }
+        const duration = price.duration ?? item.duration
+        if (duration < rules.minHireDays || duration > rules.maxHireDays) {
+          throw badRequest(`Short-term hires run for ${rules.minHireDays} to ${rules.maxHireDays} days.`, 'INVALID', {
+            [`items.${price.idx}.duration`]: `Choose between ${rules.minHireDays} and ${rules.maxHireDays} days.`,
+          })
+        }
+        return {
+          ...item,
+          mobilizationFee: price.mobilizationFee,
+          monthlyRateSnapshot: price.monthlyRate ?? item.monthlyRateSnapshot,
+          dailyRateSnapshot,
+          startDate: price.startDate ?? item.startDate,
+          duration,
+          durationMonths: 0,
+          deliveryLabel: deliveryLabel(rules.deliveryBasis, item.fleetItem.category),
+        }
+      }
+      const duration = price.durationMonths ?? price.duration ?? item.duration
+      if (duration < rules.minHireMonths || duration > rules.maxHireMonths) {
+        throw badRequest(`Monthly leases run for ${rules.minHireMonths} to ${rules.maxHireMonths} months.`, 'INVALID', {
+          [`items.${price.idx}.durationMonths`]: `Choose between ${rules.minHireMonths} and ${rules.maxHireMonths} months.`,
+        })
+      }
+      return {
+        ...item,
+        mobilizationFee: price.mobilizationFee,
+        monthlyRateSnapshot: price.monthlyRate ?? item.monthlyRateSnapshot,
+        dailyRateSnapshot: null,
+        startDate: price.startDate ?? item.startDate,
+        duration,
+        durationMonths: duration,
+        deliveryLabel: deliveryLabel(rules.deliveryBasis, item.fleetItem.category),
+      }
     })
-    for (const { id, mobilizationFee, monthlyRateSnapshot, startDate, durationMonths, deliveryLabel } of lines) await tx.bookingItem.update({ where: { id }, data: { mobilizationFee, monthlyRateSnapshot, startDate, durationMonths, deliveryLabel } })
+    for (const { id, mobilizationFee, monthlyRateSnapshot, dailyRateSnapshot, startDate, duration, durationMonths, deliveryLabel } of lines) {
+      await tx.bookingItem.update({ where: { id }, data: { mobilizationFee, monthlyRateSnapshot, dailyRateSnapshot, startDate, duration, durationMonths, deliveryLabel } })
+    }
     const { deliveryBasis, breakdownCreditDivisor } = rules
     const vatRate = input.applyVat ? rules.vatRate : null
     const quote = calculateQuote(lines, vatRate)
@@ -246,9 +294,18 @@ export function sendQuote(
       data: { vatEnabled: input.applyVat, vatRate, deliveryBasis, breakdownCreditDivisor, vatAmount: quote.vatAmount, totalQuoteAmount: quote.total, quotedAt: now, quoteOutdatedAt: null },
       metadata: {
         revision, changes, ...(input.note ? { note: input.note } : {}), ...(acceptanceEnded ? { acceptanceEnded } : {}),
-        machines: lines.map((l) => ({ unit: unitLabel(l.fleetItem), monthlyRate: l.monthlyRateSnapshot, months: l.durationMonths, mobilizationFee: l.mobilizationFee, deliveryLabel: l.deliveryLabel })),
+        machines: lines.map((l) => ({
+          unit: unitLabel(l.fleetItem),
+          leaseUnit: l.leaseUnit,
+          duration: l.duration,
+          monthlyRate: l.monthlyRateSnapshot,
+          ...(l.leaseUnit === 'DAYS' ? { dailyRate: l.dailyRateSnapshot, monthlyCapApplied: lineHire(l).monthlyCapApplied } : { months: l.durationMonths }),
+          mobilizationFee: l.mobilizationFee,
+          deliveryLabel: l.deliveryLabel,
+        })),
         vatAmount: quote.vatAmount,
         total: quote.total,
+        monthlyCapApplied: quote.monthlyCapApplied,
         vatRate, deliveryBasis, breakdownCreditDivisor,
       },
     })
@@ -340,7 +397,16 @@ export function swapMachine(bookingId: string, itemId: string, staffUserId: stri
     const problem = whyUnavailable(unit, (await holdersOf(tx, [unit.id], booking.id)).get(unit.id))
     if (problem) throw conflict(problem.text, problem.code)
     const quoted = item.mobilizationFee !== null
-    await tx.bookingItem.update({ where: { id: item.id }, data: { fleetItemId: unit.id, ...(quoted ? {} : { monthlyRateSnapshot: unit.monthlyRateKes }) } })
+    if (!quoted && item.leaseUnit === 'DAYS' && unit.dailyRateKes === null) {
+      throw conflict(`${unitLabel(unit)} is available for monthly hire only.`, 'DAILY_RATE_UNAVAILABLE')
+    }
+    await tx.bookingItem.update({
+      where: { id: item.id },
+      data: {
+        fleetItemId: unit.id,
+        ...(quoted ? {} : { monthlyRateSnapshot: unit.monthlyRateKes, ...(item.leaseUnit === 'DAYS' ? { dailyRateSnapshot: unit.dailyRateKes } : {}) }),
+      },
+    })
     const { data, metadata } = await outdate(tx, booking)
     return record(tx, booking, booking.status, {
       action: 'MACHINE_SWAPPED',
@@ -418,7 +484,10 @@ export function approve(bookingId: string, staffUserId: string) {
     const locked = new Map(units.map((u) => [u.id, u]))
     const now = new Date()
     const holdExpiresAt = new Date(now.getTime() + rules.holdHours * 60 * 60 * 1000)
-    const warnings = approvalComplianceWarnings(items.map((i) => ({ fleetItem: locked.get(i.fleetItemId) ?? i.fleetItem, startDate: i.startDate, durationMonths: i.durationMonths })), now)
+    const warnings = approvalComplianceWarnings(
+      items.map((i) => ({ fleetItem: locked.get(i.fleetItemId) ?? i.fleetItem, startDate: i.startDate, leaseUnit: i.leaseUnit, duration: i.duration, durationMonths: i.durationMonths })),
+      now,
+    )
     await tx.bookingItem.updateMany({ where: { id: { in: items.map((i) => i.id) } }, data: { itemStatus: 'RESERVED' } })
     const updated = await record(tx, booking, 'APPROVED', {
       action: 'ASSET_LOCKED',
@@ -550,7 +619,7 @@ export function handOver(bookingId: string, itemId: string, staffUserId: string,
     const activatedAt = new Date()
     assertComplianceCurrent(unit, activatedAt, 'handed over')
     assertMeterNotBackwards('startMeterReading', input.startMeterReading, unit.currentMeterReading, 'last recorded reading')
-    const endDate = addMonths(activatedAt, item.durationMonths)
+    const endDate = item.leaseUnit === 'DAYS' ? addInclusiveDays(activatedAt, item.duration) : addMonths(activatedAt, item.duration)
     await tx.fleetItem.update({ where: { id: unit.id }, data: { currentMeterReading: input.startMeterReading } })
     await tx.bookingItem.update({
       where: { id: item.id },
@@ -616,7 +685,7 @@ export function takeBack(
         holdoverWaiveReason = waiveReason
       } else {
         const divisor = booking.breakdownCreditDivisor ?? rules.breakdownCreditDivisor
-        suggestedFeeKes = suggestedHoldoverFee(item.monthlyRateSnapshot, lateDays, divisor)
+        suggestedFeeKes = suggestedHoldoverFee(item.monthlyRateSnapshot, lateDays, divisor, { leaseUnit: item.leaseUnit, dailyRateSnapshot: item.dailyRateSnapshot })
         const fee = input.holdoverFeeKes ?? suggestedFeeKes
         if (!Number.isInteger(fee) || fee < 1) {
           throw badRequest('Holdover fee must be at least KES 1.', 'INVALID', {
@@ -718,15 +787,39 @@ export function takeBack(
   })
 }
 
-/** Adds whole months to one machine's lease at the same rate, with no new transport. Works after the end date too. */
-export function extendLease(bookingId: string, itemId: string, staffUserId: string, input: { months: number; endDate: Date }) {
+/** Adds whole months (for MONTHS items) or whole days (for DAYS items) to one machine's lease at the same rate, with no new transport. Works after the end date too. */
+export function extendLease(bookingId: string, itemId: string, staffUserId: string, input: { months?: number; days?: number; endDate: Date }) {
   return prisma.$transaction(async (tx) => {
     const booking = await lockBooking(tx, bookingId)
     const item = onSiteItem(booking, itemId, 'extended')
     // Two clicks, or two people, must not extend the same lease twice.
     if (item.endDate?.getTime() !== input.endDate.getTime()) throw conflict('This lease has changed since you opened it. Check the new end date before extending it.', 'LEASE_CHANGED')
     const now = new Date()
-    const change = { durationMonths: item.durationMonths + input.months, ...moveEnd(item, { months: input.months }, now) }
+    if (item.leaseUnit === 'DAYS') {
+      if (input.days === undefined) {
+        throw badRequest('Choose how many days to add.', 'INVALID', { days: 'Choose how many days to add.' })
+      }
+      if (item.duration + input.days > rules.maxHireDays) {
+        const msg = `Short-term hires run for ${rules.maxHireDays} days at most.`
+        throw badRequest(msg, 'MAX_DAYS_EXCEEDED', { days: msg })
+      }
+      const change = { duration: item.duration + input.days, ...moveEnd(item, { days: input.days }, now) }
+      await tx.bookingItem.update({ where: { id: item.id }, data: change })
+      const items = liveItems(booking).map((i) => (i.id === item.id ? { ...i, ...change } : i))
+      const total = totals(booking, items)
+      return record(tx, booking, statusFrom(items, now), {
+        action: 'LEASE_EXTENDED',
+        staffUserId,
+        item,
+        tell: `The lease on ${unitLabel(item.fleetItem)} was extended by ${input.days} ${input.days === 1 ? 'day' : 'days'}, to ${formatDate(change.endDate)}. New total: ${formatKes(total.totalQuoteAmount)}.`,
+        data: total,
+        metadata: { days: input.days, leaseUnit: 'DAYS', previousEndDate: input.endDate.toISOString(), endDate: change.endDate.toISOString(), previousTotal: booking.totalQuoteAmount, total: total.totalQuoteAmount },
+      })
+    }
+    if (input.months === undefined) {
+      throw badRequest('Choose how many months to add.', 'INVALID', { months: 'Choose how many months to add.' })
+    }
+    const change = { duration: item.duration + input.months, durationMonths: item.durationMonths + input.months, ...moveEnd(item, { months: input.months }, now) }
     await tx.bookingItem.update({ where: { id: item.id }, data: change })
     const items = liveItems(booking).map((i) => (i.id === item.id ? { ...i, ...change } : i))
     const total = totals(booking, items)
@@ -805,7 +898,10 @@ export function resolveBreakdown(bookingId: string, itemId: string, staffUserId:
     const credited = item.breakdowns.reduce((sum, b) => sum + b.creditKes, 0)
     const daysAdded = lessorFault && input.compensation === 'EXTEND_END_DATE' ? downtimeDays : 0
     // Never more than the rent itself.
-    const creditKes = lessorFault && input.compensation === 'INVOICE_CREDIT' ? Math.min(dailyCredit(item.monthlyRateSnapshot, downtimeDays, booking.breakdownCreditDivisor!), item.monthlyRateSnapshot * item.durationMonths - credited) : 0
+    const rawCredit = item.leaseUnit === 'DAYS' && item.dailyRateSnapshot
+      ? item.dailyRateSnapshot * downtimeDays
+      : dailyCredit(item.monthlyRateSnapshot, downtimeDays, booking.breakdownCreditDivisor!)
+    const creditKes = lessorFault && input.compensation === 'INVOICE_CREDIT' ? Math.min(rawCredit, Math.max(0, lineHire(item).hireSubtotal - credited)) : 0
     const now = new Date()
     const change: Prisma.BookingItemUncheckedUpdateInput & { endDate?: Date } = daysAdded ? moveEnd(item, { days: daysAdded }, now) : {}
     const log = await tx.breakdownLog.update({

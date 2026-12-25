@@ -10,7 +10,7 @@ import { notFound } from '../lib/errors'
 import { isAwaitingReply, messagesOf, postMessage } from '../lib/messages'
 import { inBackground, notifyClient, notifyPosted } from '../lib/notifications'
 import { isAccepted } from '../lib/quote-revisions'
-import { adjustments, liveItems, upfrontDue } from '../lib/pricing'
+import { adjustments, lineHire, liveItems, upfrontDue } from '../lib/pricing'
 import { prisma } from '../lib/prisma'
 import { trackingKey } from '../lib/tracking'
 import {
@@ -104,11 +104,14 @@ router.get('/:id', async (req, res) => {
     ...booking,
     items: booking.items.map((i) => {
       const lateDays = i.itemStatus === 'ON_SITE' ? overdueDays(i, now) : i.holdoverDays
+      const hire = lineHire(i)
       return {
         ...i,
         overdue: isLate(i, now),
         overdueDays: lateDays,
-        suggestedHoldoverFeeKes: i.itemStatus === 'ON_SITE' ? suggestedHoldoverFee(i.monthlyRateSnapshot, lateDays, divisor) : 0,
+        suggestedHoldoverFeeKes: i.itemStatus === 'ON_SITE' ? suggestedHoldoverFee(i.monthlyRateSnapshot, lateDays, divisor, { leaseUnit: i.leaseUnit, dailyRateSnapshot: i.dailyRateSnapshot }) : 0,
+        hireSubtotal: hire.hireSubtotal,
+        monthlyCapApplied: hire.monthlyCapApplied,
         paidMonths: paidThrough(booking, i).months,
         lockedBy: (i.itemStatus === 'PENDING' && holders.get(i.fleetItemId)) || null,
       }
@@ -126,7 +129,7 @@ router.get('/:id', async (req, res) => {
     /** Today's rules: what sending the quote now would fix on this booking, and the limits the staff forms work within. */
     currentRules: {
       vatRate: rules.vatRate, deliveryBasis: rules.deliveryBasis, deliveryTerm: deliveryOf(rules).term, breakdownCreditDivisor: rules.breakdownCreditDivisor,
-      minHireMonths: rules.minHireMonths, maxHireMonths: rules.maxHireMonths, reminderDays: rules.reminderDays,
+      minHireMonths: rules.minHireMonths, maxHireMonths: rules.maxHireMonths, minHireDays: rules.minHireDays, maxHireDays: rules.maxHireDays, reminderDays: rules.reminderDays,
     },
     nextStatuses: targets.filter((t) => canTransition(booking.status, t)),
   })
@@ -227,7 +230,7 @@ router.post('/:id/items/:itemId/extend', async (req, res) => {
   const itemId = itemIdOf(req)
   const input = extendSchema.parse(req.body ?? {})
   const booking = await extendLease(idOf(req), itemId, staffOf(res).id, input)
-  inBackground(notifyClient('LEASE_EXTENDED', booking, { items: booking.items.filter((i) => i.id === itemId), months: input.months }))
+  inBackground(notifyClient('LEASE_EXTENDED', booking, { items: booking.items.filter((i) => i.id === itemId), months: input.months, days: input.days }))
   res.json(booking)
 })
 

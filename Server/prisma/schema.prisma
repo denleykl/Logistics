@@ -83,6 +83,11 @@ enum MeterUnit {
   KM
 }
 
+enum LeaseUnit {
+  MONTHS
+  DAYS
+}
+
 enum FleetOutageSource {
   MANUAL_BLACKLIST
   RETURN_MAINTENANCE
@@ -111,6 +116,8 @@ model FleetItem {
   /// JSON rather than JSONB, because JSONB would shuffle the order clients see.
   specs                    Json          @default("{}") @db.Json
   monthlyRateKes           Int
+  /// Optional daily rate in KES. Null means this unit is available for monthly hire only.
+  dailyRateKes             Int?
   estimatedMobilizationKes Int           @default(0)
   meterUnit                MeterUnit     @default(HOURS)
   currentMeterReading      Float?
@@ -284,10 +291,13 @@ model BookingItem {
   itemStatus  BookingItemStatus @default(PENDING)
 
   startDate      DateTime? // target start date requested by the client
-  durationMonths Int // grows when the lease is extended
+  leaseUnit      LeaseUnit @default(MONTHS)
+  duration       Int       // months when MONTHS, inclusive days when DAYS; grows when extended
+  durationMonths Int       // kept in sync for MONTHS items; 0 for DAYS items
   endDate        DateTime? // set at handover; moved by extensions and by breakdown days
 
   monthlyRateSnapshot Int
+  dailyRateSnapshot   Int? // required when quoting a DAYS item; null for MONTHS items
   mobilizationFee     Int? // null until quoted
   /// How that fee reads on the quote: "One-way low-bed delivery". Saved when the official quote is sent, like
   /// the rules on Booking, so renaming it or changing which types go by low-bed never reaches this quote.

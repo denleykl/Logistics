@@ -1,6 +1,7 @@
 import Dash from '@/components/ui/Dash'
 import StatusPill from '@/components/ui/StatusPill'
-import { clientNames, date, dateTime, days, daysBetween, kes, monthsRange } from '@/lib/format'
+import { clientNames, date, dateTime, days, daysBetween, durationRange, kes } from '@/lib/format'
+import { previewLineHire } from '@/lib/pricing'
 import type { BookingRow, BookingStatus } from '@/lib/types'
 import { NEXT_STEP } from './bookingViews'
 
@@ -103,8 +104,8 @@ export default function BookingTable({ groups, now, plain = false, onOpen, onSho
                 <td>{b.items[0].fleetItem.name}<br /><span className="plate mt-1 text-xs">{b.items[0].fleetItem.registrationOrAssetCode}</span>{b.items.length > 1 && <span className="ml-2 font-semibold whitespace-nowrap">+ {b.items.length - 1} more</span>}</td>
                 <td>{b.siteLocation}</td>
                 <td>
-                  <span className="font-semibold">{kes(b.totalQuoteAmount ?? b.items.reduce((sum, i) => sum + i.monthlyRateSnapshot * i.durationMonths, 0))}</span><br />
-                  <span className="text-muted">{(b.netPaid ?? b.amountPaid) ? `${kes((b.netPaid ?? b.amountPaid)!)} paid` : `${monthsRange(b.items)}${b.totalQuoteAmount === null ? ', estimate' : ''}`}</span>
+                  <span className="font-semibold">{kes(b.totalQuoteAmount ?? b.items.reduce((sum, i) => sum + previewLineHire({ leaseUnit: i.leaseUnit, monthlyRate: i.monthlyRateSnapshot, dailyRate: i.dailyRateSnapshot, duration: i.duration ?? i.durationMonths }).hireSubtotal, 0))}</span><br />
+                  <span className="text-muted">{(b.netPaid ?? b.amountPaid) ? `${kes((b.netPaid ?? b.amountPaid)!)} paid` : `${durationRange(b.items)}${b.totalQuoteAmount === null ? ', estimate' : ''}`}</span>
                 </td>
                 <td><KeyDate b={b} now={now} /></td>
               </tr>

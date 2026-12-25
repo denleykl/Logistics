@@ -51,7 +51,7 @@ export const resetDatabase = () => query('DROP SCHEMA IF EXISTS legacy_freight C
 /** What every test is written against, whatever content/ says today, so that editing it never breaks them. */
 export const RULES = {
   liveAgreement: 'DL-2026.2', vatRate: 0.16, deliveryBasis: 'ONE_WAY' as const, breakdownCreditDivisor: 30,
-  minHireMonths: 1, maxHireMonths: 36, maxMachinesPerRequest: 10, startWithinMonths: 12, holdHours: 48, reminderDays: 7,
+  minHireMonths: 1, maxHireMonths: 36, minHireDays: 1, maxHireDays: 29, maxMachinesPerRequest: 10, startWithinMonths: 12, holdHours: 48, reminderDays: 7,
   serviceIntervalHours: 250, lowBedTypes: ['EARTHMOVING', 'HEAVY_EXCAVATION'] as ('EARTHMOVING' | 'HEAVY_EXCAVATION' | 'HEAVY_HAULAGE')[], mpesaLimitsKes: { perPayment: 250_000, perDay: 500_000 },
 }
 export const BUSINESS = {

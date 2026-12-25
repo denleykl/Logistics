@@ -1,4 +1,4 @@
-import { capitalise, date, dateTime, kes, months, percent } from '@/lib/format'
+import { capitalise, date, dateTime, hireLength, kes, percent } from '@/lib/format'
 import type { Business, FullBooking, TrackedMachine } from '@/lib/types'
 import { breakdownText } from './breakdownText'
 import Wordmark from './Wordmark'
@@ -11,7 +11,7 @@ export function documentName(b: FullBooking) {
 
 function dates(m: TrackedMachine) {
   if (m.activatedAt) return `${date(m.activatedAt)} to ${date(m.returnedAt ?? m.endDate)}`
-  return `${months(m.durationMonths)} from ${date(m.startDate)}`
+  return `${hireLength(m)} from ${date(m.startDate)}`
 }
 
 /** The A4 version of a booking. Hidden on screen, and the only thing that prints. */
@@ -48,14 +48,14 @@ export default function BookingDocument({ booking: b, business }: { booking: Ful
       {closed && <p className="mb-6 border-l-4 border-red pl-3 font-semibold">{b.declinedByClient ? 'The client declined this quote.' : b.status === 'CANCELLED' ? 'This booking was cancelled.' : 'This request was declined.'} {b.closureReason}</p>}
 
       <table className="w-full">
-        <thead><tr><th>Machine</th><th>Lease</th><th>Monthly rate</th><th>Rental</th><th>{delivery}</th></tr></thead>
+        <thead><tr><th>Machine</th><th>Lease</th><th>Rate</th><th>Rental</th><th>{delivery}</th></tr></thead>
         <tbody>
           {b.machines.map((m) => (
             <tr key={m.id}>
               <td><span className="font-semibold">{m.name}</span><br />{m.registrationOrAssetCode}</td>
-              <td>{dates(m)}{m.paidThroughDate && <><br /><span className="text-muted">{m.paidMonths >= m.durationMonths ? 'Fully paid' : `Paid through ${date(m.paidThroughDate)}`}</span></>}</td>
-              <td>{kes(m.monthlyRate)}</td>
-              <td>{kes(m.monthlyRate * m.durationMonths)}<br /><span className="text-muted">{months(m.durationMonths)}</span></td>
+              <td>{dates(m)}{m.paidThroughDate && <><br /><span className="text-muted">{m.paidMonths >= (m.duration ?? m.durationMonths) ? 'Fully paid' : `Paid through ${date(m.paidThroughDate)}`}</span></>}</td>
+              <td>{m.leaseUnit === 'DAYS' ? `${kes(m.dailyRate ?? 0)} / day` : `${kes(m.monthlyRate)} / mo`}</td>
+              <td>{kes(m.hireSubtotal)}<br /><span className="text-muted">{hireLength(m)}{m.monthlyCapApplied && ' (monthly cap)'}</span></td>
               <td>{m.mobilizationFee === null ? 'To be confirmed' : kes(m.mobilizationFee)}</td>
             </tr>
           ))}
@@ -73,7 +73,20 @@ export default function BookingDocument({ booking: b, business }: { booking: Ful
           {b.payments.map((p) => <div key={p.reference}><dt>Received {date(p.date)}, {p.reference}</dt><dd>−{'\u00a0'}{kes(p.amountKes)}</dd></div>)}
           {b.payments.length > 0 && <div className="strong"><dt>{balance < 0 ? 'Paid above the total' : 'Balance'}</dt><dd>{kes(Math.abs(balance))}</dd></div>}
           {b.nextPayment && <div><dt>{b.nextPayment.late ? 'Due since' : 'Next payment, due by'} {date(b.nextPayment.dueDate)}</dt><dd>{kes(b.nextPayment.amountKes)}</dd></div>}
-          {dueNow > 0 && !b.nextPayment && !closed && <div><dt>Due before delivery (first month + {b.delivery.term})</dt><dd>{kes(dueNow)}</dd></div>}
+          {dueNow > 0 && !b.nextPayment && !closed && (
+            <div>
+              <dt>
+                Due before delivery (
+                {b.machines.every((m) => m.leaseUnit === 'DAYS')
+                  ? `100% upfront: full hire + ${b.delivery.term}`
+                  : b.machines.every((m) => m.leaseUnit !== 'DAYS')
+                    ? `first month + ${b.delivery.term}`
+                    : `upfront + ${b.delivery.term}`}
+                )
+              </dt>
+              <dd>{kes(dueNow)}</dd>
+            </div>
+          )}
         </dl>
       )}
 

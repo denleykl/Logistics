@@ -1,5 +1,6 @@
 import { Ledger, LedgerRow } from '@/components/ui/Ledger'
-import { date, dateTime, kes, months, percent } from '@/lib/format'
+import { date, dateTime, days, kes, months, percent } from '@/lib/format'
+import { previewLineHire } from '@/lib/pricing'
 import type { QuoteSnapshot } from '@/lib/types'
 
 /** Why the quote changed, in our words, and what is different, worked out by the server. */
@@ -17,7 +18,15 @@ export function WhatChanged({ note, changes, className = '' }: { note: string | 
 export function Figures({ snapshot: s }: { snapshot: QuoteSnapshot }) {
   return (
     <Ledger>
-      {s.machines.map((m) => <LedgerRow key={m.itemId} label={`${m.name}, ${m.plate}: ${months(m.durationMonths)} × ${kes(m.monthlyRate)}${m.startDate ? ` from ${date(m.startDate)}` : ''}`} value={kes(m.monthlyRate * m.durationMonths)} />)}
+      {s.machines.map((m) => {
+        const isDays = m.leaseUnit === 'DAYS'
+        const count = m.duration ?? m.durationMonths
+        const hire = previewLineHire({ leaseUnit: m.leaseUnit, monthlyRate: m.monthlyRate, dailyRate: m.dailyRate, duration: count })
+        const label = isDays
+          ? `${m.name}, ${m.plate}: ${days(count)} × ${kes(m.dailyRate ?? 0)}${hire.monthlyCapApplied ? ' (monthly cap)' : ''}${m.startDate ? ` from ${date(m.startDate)}` : ''}`
+          : `${m.name}, ${m.plate}: ${months(count)} × ${kes(m.monthlyRate)}${m.startDate ? ` from ${date(m.startDate)}` : ''}`
+        return <LedgerRow key={m.itemId} label={label} value={kes(hire.hireSubtotal)} />
+      })}
       <LedgerRow label={s.machines.length === 1 ? s.machines[0].deliveryLabel : 'Delivery'} value={kes(s.mobilization)} />
       <LedgerRow label={s.vatRate === null ? 'VAT' : `VAT (${percent(s.vatRate)})`} value={s.vatAmount === null ? 'Not applied' : kes(s.vatAmount)} />
       <LedgerRow strong label="Total" value={kes(s.total)} />

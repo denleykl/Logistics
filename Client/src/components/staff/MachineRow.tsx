@@ -4,7 +4,7 @@ import { useState, type ReactNode } from 'react'
 import { useSite } from '@/components/site/SiteProvider'
 import Field from '@/components/ui/Field'
 import Notice from '@/components/ui/Notice'
-import { date, days, daysBetween, kes, meter, months } from '@/lib/format'
+import { date, days, daysBetween, hireLength, kes, meter } from '@/lib/format'
 import { staffSend } from '@/lib/request'
 import type { BookingDetail, BookingItem } from '@/lib/types'
 import { useAction } from './useAction'
@@ -16,29 +16,33 @@ function State({ item, now, paid }: { item: BookingItem; now: number; paid: bool
   const left = item.endDate ? Math.ceil((new Date(item.endDate).getTime() - now) / DAY) : 0
   switch (item.itemStatus) {
     case 'RESERVED':
-      return <>{paid && <span className="font-semibold text-amber-text">Not delivered. </span>}{months(item.durationMonths)} from {date(item.startDate)}</>
+      return <>{paid && <span className="font-semibold text-amber-text">Not delivered. </span>}{hireLength(item)} from {date(item.startDate)}</>
     case 'ON_SITE':
       return item.overdue ? <span className="font-semibold text-red">{days(Math.max(1, -left))} overdue, ended {date(item.endDate)}</span> : <><span className="font-semibold text-emerald">On site</span> until {date(item.endDate)}{left > 0 && `, ${days(left)} left`}</>
     case 'RETURNED':
       return <>Returned {date(item.returnedAt)}</>
     default:
-      return <>{months(item.durationMonths)} from {date(item.startDate)}</>
+      return <>{hireLength(item)} from {date(item.startDate)}</>
   }
 }
 
 /** How far the rent is paid. Coloured from the day the client is reminded. */
 function Paid({ item, now, reminderDays }: { item: BookingItem; now: number; reminderDays: number }) {
   if (item.itemStatus !== 'ON_SITE' || !item.paidThroughDate) return null
-  if (item.paidMonths >= item.durationMonths) return <p>Fully paid</p>
+  const count = item.duration ?? item.durationMonths
+  if (item.paidMonths >= count) return <p>Fully paid</p>
+  if (item.leaseUnit === 'DAYS') return <p className="font-semibold text-amber-text">Balance unpaid</p>
   const left = daysBetween(new Date(now), item.paidThroughDate)
   const tone = left < 0 ? 'font-semibold text-red' : left <= reminderDays ? 'font-semibold text-amber-text' : ''
   return <p className={tone}>{left < 0 ? `Payment late since ${date(item.paidThroughDate)}` : left <= reminderDays ? `Next month due ${date(item.paidThroughDate)}` : `Paid through ${date(item.paidThroughDate)}`}</p>
 }
 
 /** Papers that run out before the lease does. Silent when all is well or nothing is recorded. */
-function paperwork({ itemStatus, fleetItem, startDate, endDate, durationMonths }: BookingItem, now: number) {
+function paperwork({ itemStatus, fleetItem, startDate, endDate, leaseUnit, duration, durationMonths }: BookingItem, now: number) {
   if (itemStatus === 'RETURNED' || itemStatus === 'CANCELLED') return []
-  const leaseEnds = endDate ? new Date(endDate).getTime() : Math.max(now, startDate ? new Date(startDate).getTime() : now) + durationMonths * 30.5 * DAY
+  const count = duration ?? durationMonths
+  const spanMs = leaseUnit === 'DAYS' ? count * DAY : count * 30.5 * DAY
+  const leaseEnds = endDate ? new Date(endDate).getTime() : Math.max(now, startDate ? new Date(startDate).getTime() : now) + spanMs
   return ([['Insurance', fleetItem.insuranceExpiry], ['NTSA inspection', fleetItem.inspectionExpiry]] as const).flatMap(([name, expiry]) => {
     if (!expiry || new Date(expiry).getTime() >= leaseEnds) return []
     const expired = new Date(expiry).getTime() < now
@@ -154,7 +158,14 @@ export default function MachineRow({ booking, item, now, onDone, onOpen, rate, c
           <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5"><span className="font-semibold">{unit.name}</span><span className="plate text-xs">{unit.registrationOrAssetCode}</span></p>
           <div className="tabular flex flex-wrap gap-x-4 text-sm text-muted">
             <p><State item={item} now={now} paid={onTheGround} /></p>
-            {rate ?? (!onTheGround && <p>{kes(item.monthlyRateSnapshot)}/month{item.mobilizationFee !== null && <> + {kes(item.mobilizationFee)} delivery</>}</p>)}
+            {rate ?? (!onTheGround && (
+              <p>
+                {item.leaseUnit === 'DAYS'
+                  ? <>{kes(item.dailyRateSnapshot ?? 0)}/day{item.monthlyCapApplied && ' (monthly cap)'}</>
+                  : <>{kes(item.monthlyRateSnapshot)}/month</>}
+                {item.mobilizationFee !== null && <> + {kes(item.mobilizationFee)} delivery</>}
+              </p>
+            ))}
             <Paid item={item} now={now} reminderDays={booking.currentRules.reminderDays} />
             {item.startMeterReading !== null && item.itemStatus !== 'ON_SITE' && <p>Meter {meter(item.startMeterReading, unit.meterUnit)} at delivery{item.endMeterReading !== null && <>, {meter(item.endMeterReading, unit.meterUnit)} at return</>}</p>}
           </div>

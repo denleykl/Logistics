@@ -196,7 +196,7 @@ test('the database itself refuses a double booking', async () => {
   await bookingAt('APPROVED', unit)
   // The unit is locked, so make the second request directly.
   await assert.rejects(
-    query(`INSERT INTO "BookingItem" (id, "bookingId", "fleetItemId", "itemStatus", "durationMonths", "monthlyRateSnapshot", "updatedAt") SELECT 'x', id, $1, 'RESERVED', 1, 1, now() FROM "Booking" LIMIT 1`, [unit]),
+    query(`INSERT INTO "BookingItem" (id, "bookingId", "fleetItemId", "itemStatus", "duration", "durationMonths", "monthlyRateSnapshot", "updatedAt") SELECT 'x', id, $1, 'RESERVED', 1, 1, 1, now() FROM "Booking" LIMIT 1`, [unit]),
     /BookingItem_one_lock_per_fleet_item/,
   )
 })
@@ -747,7 +747,7 @@ test('changing the VAT, credit or delivery rules never touches a booking that is
   copy.delivery.ONE_WAY.lowBedTerm = 'one-way trailer delivery'
   try {
     assert.deepEqual(await picture(), before)
-    assert.deepEqual((await detail(quoted.id)).currentRules, { vatRate: 0.18, deliveryBasis: 'ROUND_TRIP', deliveryTerm: 'delivery and collection', breakdownCreditDivisor: 26, minHireMonths: 1, maxHireMonths: 36, reminderDays: 7 })
+    assert.deepEqual((await detail(quoted.id)).currentRules, { vatRate: 0.18, deliveryBasis: 'ROUND_TRIP', deliveryTerm: 'delivery and collection', breakdownCreditDivisor: 26, minHireMonths: 1, maxHireMonths: 36, minHireDays: 1, maxHireDays: 29, reminderDays: 7 })
 
     // Everything that works out money again later still uses the booking's own rules.
     const ago = (days: number) => dayOf(new Date(Date.now() - days * DAY).toISOString())
@@ -836,7 +836,7 @@ test('hire and extension limits come from the rules, and are the same limit', as
   const ask = async (durationMonths: number) => app.call('POST', '/api/quote', request([machine(unit, { durationMonths })]))
   const b = await bookingAt('ACTIVE')
   const extend = async (months: number) => onItem(b.id, 'extend', { months, endDate: (await detail(b.id)).items[0].endDate })
-  assert.deepEqual((await app.call('GET', '/api/site')).body.rules, { minHireMonths: 1, maxHireMonths: 36 })
+  assert.deepEqual((await app.call('GET', '/api/site')).body.rules, { minHireMonths: 1, maxHireMonths: 36, minHireDays: 1, maxHireDays: 29 })
   assert.equal((await ask(37)).body.fields['items.0.durationMonths'], 'For leases over 36 months, please contact us.')
   assert.equal((await extend(37)).body.fields.months, 'Add 36 months at most.')
   assert.equal((await ask(36)).status, 201)
@@ -1664,4 +1664,114 @@ test('phase 2b holdover billing: on-time return, required choice, CHARGE default
     [waived.id],
   )
   assert.deepEqual([waiveLog.metadata.holdoverDays, waiveLog.metadata.reason], [4, 'Approved delay'])
+})
+
+test('phase 3 daily short-term hire lifecycle: monthly cap, 100% upfront, expiry worker rules, extension, and daily-rate holdover', async () => {
+  const { runLeaseExpirySweep } = await import('../src/lib/lease-expiry')
+  const { inclusiveDays, nairobiDay } = await import('../src/lib/dates')
+
+  // 1. Add a unit with a daily rate and a monthly-only unit
+  const dailyUnit = await addUnit({ monthlyRateKes: 720_000, dailyRateKes: 40_000 })
+  const monthlyOnly = await addUnit({ monthlyRateKes: 500_000, dailyRateKes: null })
+
+  const catalog = (await app.call('GET', '/api/quote/fleet')).body as { id: string; dailyRateKes: number | null }[]
+  assert.equal(catalog.find((u) => u.id === dailyUnit)?.dailyRateKes, 40_000)
+  assert.equal(catalog.find((u) => u.id === monthlyOnly)?.dailyRateKes, null)
+
+  // 2. Reject DAYS on a monthly-only unit, endDate < startDate, and duration > maxHireDays
+  const start = soon(5)
+  const end20 = soon(24) // 20 inclusive days (5..24)
+  const rejectedMonthlyOnly = await app.call('POST', '/api/quote', request([{ fleetItemId: monthlyOnly, leaseUnit: 'DAYS', startDate: start, endDate: soon(7) }]))
+  assert.deepEqual([rejectedMonthlyOnly.status, rejectedMonthlyOnly.body.code], [400, 'DAILY_RATE_UNAVAILABLE'])
+
+  const rejectedRange = await app.call('POST', '/api/quote', request([{ fleetItemId: dailyUnit, leaseUnit: 'DAYS', startDate: soon(10), endDate: soon(8) }]))
+  assert.equal(rejectedRange.status, 400)
+  assert.ok(rejectedRange.body.fields['items.0.endDate'])
+
+  const rejectedTooLong = await app.call('POST', '/api/quote', request([{ fleetItemId: dailyUnit, leaseUnit: 'DAYS', startDate: soon(5), endDate: soon(35) }]))
+  assert.equal(rejectedTooLong.status, 400)
+  assert.ok(rejectedTooLong.body.fields['items.0.endDate'])
+
+  // 3. Submit 20-day hire (20 * 40,000 = 800,000 -> capped at 720,000 monthly rate)
+  const b = await submit([{ fleetItemId: dailyUnit, leaseUnit: 'DAYS', startDate: start, endDate: end20 }])
+  const requested = (await app.call('GET', `/api/bookings/${b.id}`, undefined, admin)).body
+  assert.deepEqual(
+    [requested.items[0].leaseUnit, requested.items[0].duration, requested.items[0].durationMonths, requested.items[0].dailyRateSnapshot, requested.items[0].monthlyCapApplied],
+    ['DAYS', 20, 0, 40_000, true],
+  )
+
+  // 4. Staff quotes with adjusted dailyRate (45,000 -> raw 900,000 still capped at 720,000) + mobilization 30,000 + VAT
+  const quotedRes = await act(b.id, 'quote', {
+    items: [{ id: requested.items[0].id, dailyRate: 45_000, mobilizationFee: 30_000 }],
+    applyVat: true,
+  })
+  assert.equal(quotedRes.status, 200)
+  // Effective hire = 720,000 (capped), mob = 30,000, net = 750,000, VAT 16% = 120,000, total = 870,000
+  const expectedTotal = Math.round(750_000 * 1.16)
+  assert.equal(quotedRes.body.totalQuoteAmount, expectedTotal)
+
+  // Public tracking exposes monthlyCapApplied and 100% upfrontDue
+  const tracked = (await app.call('GET', `/api/quote/${b.ref}`, undefined, { 'x-tracking-key': b.key })).body
+  assert.deepEqual(
+    [tracked.machines[0].leaseUnit, tracked.machines[0].duration, tracked.machines[0].dailyRate, tracked.machines[0].monthlyCapApplied, tracked.quote.monthlyCapApplied, tracked.quote.upfrontDue],
+    ['DAYS', 20, 45_000, true, true, expectedTotal],
+  )
+
+  // 5. Approve -> partial payment stays APPROVED; remaining payment covering 100% upfront moves to PAID
+  assert.equal((await approve(b.id)).status, 200)
+  const partial = await act(b.id, 'payments', bank(500_000))
+  assert.deepEqual([partial.status, partial.body.booking.status, partial.body.outcome], [200, 'APPROVED', 'PARTIAL'])
+  const full = await act(b.id, 'payments', bank(expectedTotal - 500_000))
+  assert.deepEqual([full.status, full.body.booking.status, full.body.outcome], [200, 'PAID', 'PAID'])
+
+  // 6. Handover -> ACTIVE, inclusive endDate = D + 19, paidThroughDate = endDate
+  const active = await onItem(b.id, 'handover', handover)
+  assert.equal(active.status, 200)
+  const handedItem = active.body.items[0]
+  assert.equal(inclusiveDays(new Date(handedItem.activatedAt), new Date(handedItem.endDate)), 20)
+  assert.equal(handedItem.paidThroughDate, handedItem.endDate)
+
+  // 7. Extend DAYS item by 5 days (20 -> 25 days, still capped at monthly rate -> total unchanged; reject going past 29)
+  const tooFar = await onItem(b.id, 'extend', { days: 10, endDate: handedItem.endDate })
+  assert.deepEqual([tooFar.status, tooFar.body.code], [400, 'MAX_DAYS_EXCEEDED'])
+  const extended = await onItem(b.id, 'extend', { days: 5, endDate: handedItem.endDate })
+  assert.equal(extended.status, 200)
+  assert.equal(extended.body.items[0].duration, 25)
+  assert.equal(inclusiveDays(new Date(extended.body.items[0].activatedAt), new Date(extended.body.items[0].endDate)), 25)
+
+  // 8. Expiry worker skips PAYMENT_REMINDER and PAYMENT_LATE for DAYS items, sends EXPIRY_REMINDER for >1-day hires, and alerts LEASE_OVERDUE
+  // Move paidThroughDate into past to prove PAYMENT_REMINDER / PAYMENT_LATE never fire for DAYS items
+  await query(`UPDATE "BookingItem" SET "paidThroughDate" = now() - interval '2 days', "endDate" = now() + interval '3 days' WHERE "bookingId" = $1`, [b.id])
+  await runLeaseExpirySweep()
+  const afterSoon = await events(b.id)
+  assert.ok(afterSoon.some((e) => e.startsWith('EXPIRY_REMINDER:')), `expected EXPIRY_REMINDER in ${afterSoon}`)
+  assert.ok(!afterSoon.some((e) => e.startsWith('PAYMENT_REMINDER:') || e.startsWith('PAYMENT_LATE:')), `unexpected payment alert in ${afterSoon}`)
+
+  // Also test 1-day hire skips EXPIRY_REMINDER
+  const oneDayUnit = await addUnit({ monthlyRateKes: 400_000, dailyRateKes: 25_000 })
+  const oneDay = await submit([{ fleetItemId: oneDayUnit, leaseUnit: 'DAYS', startDate: start, endDate: start }])
+  assert.equal((await quote(oneDay.id, 10_000)).status, 200)
+  assert.equal((await approve(oneDay.id)).status, 200)
+  assert.equal((await act(oneDay.id, 'payments', bank(35_000))).body.booking.status, 'PAID')
+  const oneDayActive = await onItem(oneDay.id, 'handover', handover)
+  assert.equal(nairobiDay(new Date(oneDayActive.body.items[0].activatedAt)), nairobiDay(new Date(oneDayActive.body.items[0].endDate)))
+  await runLeaseExpirySweep()
+  const oneDayEvents = await events(oneDay.id)
+  assert.ok(!oneDayEvents.some((e) => e.startsWith('EXPIRY_REMINDER:')), `1-day hire must skip EXPIRY_REMINDER: ${oneDayEvents}`)
+
+  // 9. Move endDate into past (2 days overdue) -> sweep marks OVERDUE, and return suggests & charges holdover using dailyRateSnapshot (45,000 * 2 = 90,000)
+  await query(`UPDATE "BookingItem" SET "endDate" = now() - interval '2 days' WHERE "bookingId" = $1`, [b.id])
+  await runLeaseExpirySweep()
+  const overdueDetail = (await app.call('GET', `/api/bookings/${b.id}`, undefined, admin)).body
+  assert.equal(overdueDetail.status, 'OVERDUE')
+  assert.deepEqual([overdueDetail.items[0].overdueDays, overdueDetail.items[0].suggestedHoldoverFeeKes], [2, 90_000])
+  assert.ok((await events(b.id)).some((e) => e.startsWith('LEASE_OVERDUE:')))
+
+  const returned = await onItem(b.id, 'return', { ...back, holdoverAction: 'CHARGE' })
+  assert.equal(returned.status, 200)
+  const finalExpected = Math.round((750_000 + 90_000) * 1.16)
+  assert.deepEqual(
+    [returned.body.status, returned.body.items[0].holdoverDays, returned.body.items[0].holdoverFeeKes, returned.body.totalQuoteAmount],
+    ['COMPLETED', 2, 90_000, finalExpected],
+  )
 })

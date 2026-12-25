@@ -4,6 +4,7 @@ export type ItemStatus = 'PENDING' | 'RESERVED' | 'ON_SITE' | 'RETURNED' | 'CANC
 export type BreakdownCategory = 'MECHANICAL_HYDRAULIC' | 'ELECTRICAL' | 'OPERATOR_SITE_DAMAGE' | 'ROUTINE_SERVICE'
 export type FleetCategory = 'LIGHT_COMMERCIAL' | 'MEDIUM_CARGO' | 'HEAVY_HAULAGE' | 'EARTHMOVING' | 'HEAVY_EXCAVATION'
 export type MeterUnit = 'HOURS' | 'KM'
+export type LeaseUnit = 'MONTHS' | 'DAYS'
 export type ClientType = 'KENYAN' | 'FOREIGN' | 'TAX_EXEMPT'
 export type StaffRole = 'ADMIN' | 'OPERATIONS' | 'FINANCE'
 
@@ -23,6 +24,7 @@ export interface CatalogItem {
   registrationOrAssetCode: string
   specs: Record<string, string>
   monthlyRateKes: number
+  dailyRateKes: number | null
   estimatedMobilizationKes: number
   /** What the delivery price covers: "One-way low-bed delivery". */
   deliveryLabel: string
@@ -44,7 +46,20 @@ export interface PaymentInstructions {
 
 /** What a quote said on the day it was sent. It never changes. */
 export interface QuoteSnapshot {
-  machines: { itemId: string; name: string; plate: string; startDate: string | null; durationMonths: number; monthlyRate: number; mobilizationFee: number; deliveryLabel: string }[]
+  machines: {
+    itemId: string
+    name: string
+    plate: string
+    startDate: string | null
+    durationMonths: number
+    leaseUnit?: LeaseUnit
+    duration?: number
+    monthlyRate: number
+    dailyRate?: number | null
+    monthlyCapApplied?: boolean
+    mobilizationFee: number
+    deliveryLabel: string
+  }[]
   rental: number
   mobilization: number
   vatRate: number | null
@@ -108,7 +123,9 @@ export interface TrackedMachine {
   registrationOrAssetCode: string
   meterUnit: MeterUnit
   itemStatus: ItemStatus
+  leaseUnit: LeaseUnit
   startDate: string | null
+  duration: number
   durationMonths: number
   activatedAt: string | null
   endDate: string | null
@@ -122,6 +139,9 @@ export interface TrackedMachine {
   /** Machines it replaced during this lease, first one first. */
   earlierUnits: { name: string; registrationOrAssetCode: string; from: string; to: string }[]
   monthlyRate: number
+  dailyRate: number | null
+  hireSubtotal: number
+  monthlyCapApplied: boolean
   mobilizationFee: number | null
   /** What that fee was quoted to cover: "One-way low-bed delivery". */
   deliveryLabel: string
@@ -150,7 +170,7 @@ export interface FullBooking extends TrackedBase {
   hasKraPin: boolean
   /** False for numbers outside Kenya. Those clients hear from us by email only. */
   smsUpdates: boolean
-  quote: { rental: number; mobilization: number; credits: number; replacementTransport: number; holdoverFees?: number; vatRate: number | null; vatAmount: number | null; total: number; upfrontDue: number } | null
+  quote: { rental: number; mobilization: number; credits: number; replacementTransport: number; holdoverFees?: number; vatRate: number | null; vatAmount: number | null; total: number; upfrontDue: number; monthlyCapApplied?: boolean } | null
   amountPaid: number
   payments: { reference: string; amountKes: number; date: string }[]
   nextPayment: NextPayment | null
@@ -212,7 +232,7 @@ export interface YardProof { title: string; text: string; photo: string; documen
 
 export interface Site {
   business: Business
-  rules: { minHireMonths: number; maxHireMonths: number }
+  rules: { minHireMonths: number; maxHireMonths: number; minHireDays: number; maxHireDays: number }
   /** What delivery covers on a new quote, and what it does not. A booking brings its own. */
   delivery: { term: string; note: string | null }
   copy: Copy
@@ -231,6 +251,7 @@ export interface FleetItem {
   registrationOrAssetCode: string
   specs: Record<string, string>
   monthlyRateKes: number
+  dailyRateKes: number | null
   estimatedMobilizationKes: number
   meterUnit: MeterUnit
   currentMeterReading: number | null
@@ -256,13 +277,16 @@ export interface InquiryList {
 interface BookingItemBase {
   id: string
   itemStatus: ItemStatus
+  leaseUnit: LeaseUnit
   startDate: string | null
+  duration: number
   durationMonths: number
   activatedAt: string | null
   endDate: string | null
   returnedAt: string | null
   paidThroughDate: string | null
   monthlyRateSnapshot: number
+  dailyRateSnapshot: number | null
   mobilizationFee: number | null
   holdoverDays?: number
   holdoverFeeKes?: number
@@ -336,6 +360,8 @@ export interface BookingItem extends BookingItemBase {
   overdue: boolean
   overdueDays?: number
   suggestedHoldoverFeeKes?: number
+  hireSubtotal?: number
+  monthlyCapApplied?: boolean
   paidMonths: number
   breakdowns: BreakdownLog[]
   swaps: { id: string; onSiteFrom: string; onSiteTo: string; fleetItem: FleetItem }[]
@@ -389,7 +415,7 @@ export interface BookingDetail extends Omit<BookingRow, 'items'> {
   changedSinceQuote: boolean
   trackingKey: string
   /** Today's rules: what sending the quote now would fix on this booking, and the limits these forms work within. */
-  currentRules: { vatRate: number; deliveryBasis: 'ONE_WAY' | 'ROUND_TRIP'; deliveryTerm: string; breakdownCreditDivisor: number; minHireMonths: number; maxHireMonths: number; reminderDays: number }
+  currentRules: { vatRate: number; deliveryBasis: 'ONE_WAY' | 'ROUND_TRIP'; deliveryTerm: string; breakdownCreditDivisor: number; minHireMonths: number; maxHireMonths: number; minHireDays: number; maxHireDays: number; reminderDays: number }
   nextStatuses: BookingStatus[]
 }
 

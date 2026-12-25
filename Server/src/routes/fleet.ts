@@ -47,7 +47,14 @@ router.post('/', async (req, res) => {
   const item = await prisma
     .$transaction(async (tx) => {
       const created = await tx.fleetItem.create({ data })
-      await tx.auditLog.create({ data: { fleetItemId: created.id, staffUserId: staffOf(res).id, action: 'UNIT_ADDED', metadata: { monthlyRateKes: created.monthlyRateKes } } })
+      await tx.auditLog.create({
+        data: {
+          fleetItemId: created.id,
+          staffUserId: staffOf(res).id,
+          action: 'UNIT_ADDED',
+          metadata: { monthlyRateKes: created.monthlyRateKes, ...(created.dailyRateKes !== null ? { dailyRateKes: created.dailyRateKes } : {}) },
+        },
+      })
       return created
     })
     .catch((error) => duplicateCode(error, data.registrationOrAssetCode))

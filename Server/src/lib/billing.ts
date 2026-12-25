@@ -1,5 +1,5 @@
-import { addDays, addMonths, daysBetween, nairobiDay } from './dates'
-import { calculateQuote, dailyCredit, liveItems, withVat, type Line } from './pricing'
+import { addDays, addInclusiveDays, addMonths, daysBetween, nairobiDay } from './dates'
+import { calculateQuote, dailyCredit, lineDuration, lineHire, lineUnit, liveItems, withVat, type LeaseUnit, type Line } from './pricing'
 
 /**
  * Who has paid for what. Receipts belong to the booking, not to a machine, so every charge on the
@@ -11,6 +11,7 @@ export interface BillableItem extends Line {
   id: string
   removedAt: Date | null
   activatedAt: Date | null
+  endDate?: Date | null
   returnedAt: Date | null
   breakdowns: { creditKes: number; transportKes: number; daysAdded: number; resolvedAt: Date | null }[]
 }
@@ -46,9 +47,17 @@ export function overdueDays(
   return Math.max(0, raw - holdDays)
 }
 
-/** Suggested whole-KES holdover fee before VAT, using the booking's credit divisor. */
-export function suggestedHoldoverFee(monthlyRateSnapshot: number, days: number, divisor: number): number {
+/** Suggested whole-KES holdover fee before VAT. Daily hires use dailyRateSnapshot (falling back to monthlyRateSnapshot / divisor). */
+export function suggestedHoldoverFee(
+  monthlyRateSnapshot: number,
+  days: number,
+  divisor: number,
+  options?: { leaseUnit?: LeaseUnit; dailyRateSnapshot?: number | null },
+): number {
   if (days <= 0) return 0
+  if (options?.leaseUnit === 'DAYS' && options.dailyRateSnapshot != null && options.dailyRateSnapshot > 0) {
+    return options.dailyRateSnapshot * days
+  }
   return dailyCredit(monthlyRateSnapshot, days, divisor)
 }
 
@@ -96,13 +105,20 @@ const monthEnd = (item: BillableItem, start: Date, n: number) => addDays(addMont
 function chargesOf(booking: BillableBooking): Charge[] {
   const charges = liveItems(booking).flatMap((item) => {
     const { activatedAt, returnedAt } = item
-    const months = Array.from({ length: item.durationMonths }, (_, n): Charge => {
+    const transport = item.breakdowns.filter((b) => b.transportKes > 0).map((b): Charge => ({ itemId: item.id, month: false, net: b.transportKes, due: b.resolvedAt!.getTime() }))
+    if (lineUnit(item) === 'DAYS') {
+      const { hireSubtotal } = lineHire(item)
+      // Daily hires are 100% upfront with no recurring monthly instalment schedule.
+      const upfront: Charge = { itemId: item.id, month: false, net: hireSubtotal + (item.mobilizationFee ?? 0), due: -Infinity }
+      return [upfront, ...transport]
+    }
+    const count = lineDuration(item)
+    const months = Array.from({ length: count }, (_, n): Charge => {
       if (n === 0) return { itemId: item.id, month: true, net: item.monthlyRateSnapshot + (item.mobilizationFee ?? 0), due: -Infinity }
       const starts = activatedAt ? monthEnd(item, activatedAt, n).getTime() : Infinity
       // Months after an early return are settled last, so they never take money meant for machines still working.
       return { itemId: item.id, month: true, net: item.monthlyRateSnapshot, due: returnedAt && starts >= returnedAt.getTime() ? Infinity : starts }
     })
-    const transport = item.breakdowns.filter((b) => b.transportKes > 0).map((b): Charge => ({ itemId: item.id, month: false, net: b.transportKes, due: b.resolvedAt!.getTime() }))
     return [...months, ...transport]
   })
   return charges.sort((a, b) => (a.due === b.due ? 0 : a.due < b.due ? -1 : 1))
@@ -118,9 +134,17 @@ function schedule(booking: BillableBooking) {
   })
 }
 
-/** Months covered for one machine, and the day the next one starts (null until it is on site). */
+/** Months covered for one machine (or full duration for a paid DAYS item), and the day paid through (null until it is on site). */
 export function paidThrough(booking: BillableBooking, item: BillableItem): { months: number; date: Date | null } {
   const paid = netPaid(booking)
+  if (lineUnit(item) === 'DAYS') {
+    const upfront = schedule(booking).find((c) => c.itemId === item.id && c.due === -Infinity)
+    const covered = Boolean(upfront && upfront.cost <= paid)
+    if (!item.activatedAt) return { months: covered ? lineDuration(item) : 0, date: null }
+    if (!covered) return { months: 0, date: item.activatedAt }
+    const end = item.endDate ?? addDays(addInclusiveDays(item.activatedAt, lineDuration(item)), item.breakdowns.reduce((days, b) => days + b.daysAdded, 0))
+    return { months: lineDuration(item), date: end }
+  }
   const months = schedule(booking).filter((c) => c.itemId === item.id && c.month && c.cost <= paid).length
   return { months, date: item.activatedAt && monthEnd(item, item.activatedAt, months) }
 }
