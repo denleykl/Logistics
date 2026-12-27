@@ -11,6 +11,7 @@ import fleetRoutes from './routes/fleet'
 import inquiryRoutes from './routes/inquiries'
 import quoteRoutes from './routes/quote'
 import reportRoutes from './routes/reports'
+import staffRoutes from './routes/staff'
 import termsRoutes from './routes/terms'
 import { publicSite } from './settings'
 
@@ -62,6 +63,7 @@ export function createApp() {
   app.use('/api/fleet', fleetRoutes)
   app.use('/api/inquiries', inquiryRoutes)
   app.use('/api/reports', reportRoutes)
+  app.use('/api/staff', staffRoutes)
   app.use('/api/terms', termsRoutes)
 
   app.use((_req, res) => {

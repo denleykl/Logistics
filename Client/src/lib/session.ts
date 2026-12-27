@@ -4,6 +4,7 @@ import type { StaffRole } from './types'
 export const SESSION_COOKIE = 'staff_session'
 
 export interface StaffSession {
+  id: string
   name: string
   email: string
   role: StaffRole
@@ -15,7 +16,12 @@ export async function verifyToken(token: string | undefined): Promise<StaffSessi
   if (!token || !secret) return null
   try {
     const { payload } = await jwtVerify(token, new TextEncoder().encode(secret), { algorithms: ['HS256'] })
-    return { name: String(payload.name ?? payload.email), email: String(payload.email), role: payload.role as StaffRole }
+    return {
+      id: String(payload.staffId ?? ''),
+      name: String(payload.name ?? payload.email),
+      email: String(payload.email),
+      role: payload.role as StaffRole,
+    }
   } catch {
     return null
   }

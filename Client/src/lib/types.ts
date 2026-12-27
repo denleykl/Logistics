@@ -532,3 +532,31 @@ export interface FinanceReport {
   categoryRanking: CategoryRankingRow[]
   topUnits: TopUnitRow[]
 }
+
+export interface StaffMember {
+  id: string
+  name: string
+  email: string
+  role: StaffRole
+  active: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface StaffAuditEntry {
+  id: string
+  action: string
+  metadata: Record<string, unknown> | null
+  createdAt: string
+  staffUser: { id: string; name: string } | null
+}
+
+export interface StaffListResponse {
+  items: StaffMember[]
+  summary: {
+    total: number
+    activeCount: number
+    adminCount: number
+  }
+  recentActivity: StaffAuditEntry[]
+}

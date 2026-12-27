@@ -16,6 +16,7 @@ const LINKS: { href: string; label: string; roles?: StaffSession['role'][] }[] =
   { href: '/staff/callbacks', label: 'Callbacks' },
   { href: '/staff/fleet', label: 'Fleet' },
   { href: '/staff/finance', label: 'Finance', roles: ['ADMIN', 'FINANCE'] },
+  { href: '/staff/team', label: 'Team', roles: ['ADMIN'] },
   { href: '/staff/agreement', label: 'Agreement' },
 ]
 

@@ -390,3 +390,33 @@ export const listBookingsSchema = z.object({
   q: z.string().trim().max(100).optional(),
   page: z.coerce.number().int().min(1).default(1),
 })
+
+const staffRoleSchema = z.enum(['ADMIN', 'OPERATIONS', 'FINANCE'], { error: 'Choose Admin, Operations, or Finance.' })
+const staffEmailSchema = z
+  .string({ error: 'Email is required.' })
+  .trim()
+  .toLowerCase()
+  .pipe(z.email('Enter a valid email address.').max(200, 'Email is too long (200 characters at most).'))
+const staffPasswordSchema = z
+  .string({ error: 'Password is required.' })
+  .min(10, 'Password must be at least 10 characters.')
+  .max(200, 'Password is too long (200 characters at most).')
+
+export const createStaffSchema = z.object({
+  name: text('Full name', 120),
+  email: staffEmailSchema,
+  role: staffRoleSchema,
+  password: staffPasswordSchema,
+})
+
+export const updateStaffSchema = z
+  .object({
+    name: text('Full name', 120).optional(),
+    role: staffRoleSchema.optional(),
+    active: z.boolean({ error: 'Choose active or disabled.' }).optional(),
+  })
+  .refine((v) => v.name !== undefined || v.role !== undefined || v.active !== undefined, 'Nothing to update.')
+
+export const resetStaffPasswordSchema = z.object({
+  password: staffPasswordSchema,
+})
